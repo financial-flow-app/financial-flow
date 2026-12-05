@@ -2,7 +2,7 @@
 // Each one is written into the template, recalculated by Excel (scripts/excel-parity.ps1),
 // and the app's engine must give the same numbers.
 
-import { d, account, investment, source, recurringGift, goal, month, givingRows } from './helpers.mjs';
+import { d, account, investment, source, recurringGift, goal, month, givingRows, logRows } from './helpers.mjs';
 
 const settings = (...parts) => Object.assign({}, ...parts);
 
@@ -108,8 +108,8 @@ export const SCENARIOS = [
     ]),
   },
   {
-    name: 'tithe-quarters-no-carry',
-    about: 'Tracking starts mid-February; giving on quarter edges; extra giving does not carry forward.',
+    name: 'tithe-no-carry',
+    about: 'Tracking starts mid-February; giving on month edges; extra giving does not carry forward.',
     settings: settings(
       { B5: d('2026-02-28'), B6: d('2026-02-15'), B7: 0.1, B8: 120, B9: 'No', B10: 3 },
       account(0, 'Checking A', 'Checking', 6000, { required: 'Yes' }),
@@ -152,7 +152,7 @@ export const SCENARIOS = [
       goal(4, 'Card under 500', 'Pay Down To', 500, { currentFrom: 'Card & Loan Balances' }),
       goal(5, 'Emergency fund 15k', 'Save By Date', 15000, { currentFrom: 'Specific Account', account: 'Emergency fund', targetDate: '2027-06-30' }),
       goal(6, 'Trip fund', 'Save By Date', 20000, { currentFrom: 'Specific Account', account: 'Checking A' }),
-      goal(7, 'Tithe this quarter', 'Tithe Balance', null),
+      goal(7, 'Tithe (this month)', 'Tithe Balance', null),
       goal(8, 'Taxable at 2x cost', 'Percentage', 150, { basedOn: 'Specific Account', account: 'Taxable', currentFrom: 'Investments' }),
     ),
     monthEnd: [
@@ -256,9 +256,9 @@ export const SCENARIOS = [
 
 // The same as the no-carry case, but extra giving carries forward as a credit.
 SCENARIOS.push({
-  ...SCENARIOS.find((s) => s.name === 'tithe-quarters-no-carry'),
-  name: 'tithe-quarters-carry',
-  about: 'As tithe-quarters-no-carry, but extra giving carries forward.',
+  ...SCENARIOS.find((s) => s.name === 'tithe-no-carry'),
+  name: 'tithe-carry',
+  about: 'As tithe-no-carry, but extra giving carries forward.',
 });
 SCENARIOS.at(-1).settings = { ...SCENARIOS.at(-1).settings, B9: 'Yes' };
 
@@ -296,5 +296,123 @@ SCENARIOS.push({
     entry.setEntry(data, oct, 'balances', 0, 21500);
     entry.setEntry(data, oct, 'balances', 2, 500);
     entry.renameSetup(data, 'investments', 1, 'Taxable account');
+  },
+});
+
+// ---------- FFOS 4.2: tithe by month, day by day, with dated deposits (the Income log) ----------
+// The template opens 3/31/26 and tracks tithe from 3/1/26 at 10% with an opening balance of 0.
+
+/** TM: income typed on Month-End (no dated rows), so it counts on the 1st of each month; extra giving is dropped. */
+export const TITHE_MONTH = {
+  name: 'tithe-month-no-carry',
+  about: 'Pay typed on Month-End (no dated rows); giving above what is owed is dropped at once (B9 = No).',
+  settings: settings({ B9: 'No' }, source(0, 'Pay', 'Yes')),
+  monthEnd: [
+    ...month('2026-08', { inc: { 0: 1000 } }),
+    ...month('2026-09', { inc: { 0: 500 } }),
+    ...month('2026-10', { inc: { 0: 2000 } }),
+  ],
+  giving: givingRows([
+    { date: '2026-08-10', amount: 150, recipient: 'Charity A' },
+    { date: '2026-09-05', amount: 20, recipient: 'Charity B' },
+    { date: '2026-10-03', amount: 100, recipient: 'Charity A' },
+  ]),
+};
+SCENARIOS.push(TITHE_MONTH);
+// TY: the same, but extra giving is a credit.
+SCENARIOS.push({ ...TITHE_MONTH, name: 'tithe-month-carry', about: 'As tithe-month-no-carry, but extra giving carries forward (B9 = Yes).', settings: { ...TITHE_MONTH.settings, B9: 'Yes' } });
+
+/** TD: deposits with dates. Pay's statement closes on the 11th, Gift has no close day, Side isn't tithe-able. */
+const datedLog = [
+  { date: '2026-09-28', amount: 1000, source: 'Pay' },
+  { date: '2026-09-25', amount: 200, source: 'Pay' },
+  { date: '2026-10-05', amount: 500, source: 'Pay' },
+  { date: '2026-10-11', amount: 300, source: 'Pay' },
+  { date: '2026-10-12', amount: 400, source: 'Pay' },
+  { date: '2026-10-20', amount: 50, source: 'Pay', month: '2026-08' },
+  { date: '2026-10-03', amount: 100, source: 'Gift' },
+  { date: '2026-10-20', amount: 20, source: 'Side' },
+  { date: '2026-10-25', amount: 10, source: 'Side', note: 'Synthetic note' },
+];
+// The months each row counts in (its kept month, else the suggestion): Sep, Sep, Sep, Sep, Oct, Aug, Oct, Oct, Nov.
+export const DATED_MONTHS = ['2026-09', '2026-09', '2026-09', '2026-09', '2026-10', '2026-08', '2026-10', '2026-10', '2026-11'];
+const datedSources = (payClose) => settings(
+  { B9: 'No' },
+  source(0, 'Pay', 'Yes', { closeDay: payClose }),
+  source(1, 'Gift', 'Yes'),
+  source(2, 'Side', 'No', { closeDay: 23 }),
+);
+export const TITHE_DATED = {
+  name: 'tithe-dated',
+  about: 'Dated deposits on the Income log, suggested months from close days; giving dropped beyond what is owed.',
+  settings: datedSources(11),
+  monthEnd: [],
+  giving: givingRows([
+    { date: '2026-09-02', amount: 100, recipient: 'Charity A' },
+    { date: '2026-09-25', amount: 30, recipient: 'Charity B' },
+  ]),
+  incomeLog: logRows(datedLog),
+};
+SCENARIOS.push(TITHE_DATED);
+// TDT: September's Pay typed on Month-End as 2,100: the 100 more than its deposits counts on the 1st.
+SCENARIOS.push({ ...TITHE_DATED, name: 'tithe-dated-typed', about: 'As tithe-dated, with September Pay typed (2,100) over its deposits (2,000).', monthEnd: month('2026-09', { inc: { 0: 2100 } }) });
+// TDK: every row keeps its month, and Pay's close day changes to 3: only the suggestions move.
+SCENARIOS.push({
+  ...TITHE_DATED, name: 'tithe-dated-kept', about: 'As tithe-dated, every row with its month kept, and Pay closing on the 3rd.',
+  settings: datedSources(3),
+  incomeLog: logRows(datedLog.map((g, i) => ({ ...g, month: DATED_MONTHS[i] }))),
+});
+
+// Deposits around the opening date: in the opening month, deposits dated on or before it are pre-opening income.
+SCENARIOS.push({
+  name: 'deposits-opening',
+  about: 'Opening mid-April with deposits before and after the opening date, usual pay as well, and a typed source.',
+  settings: settings(
+    { B5: d('2026-04-15'), B6: d('2026-04-01'), B7: 0.1, B8: 25, B9: 'Yes', B10: 3, B13: 0 },
+    account(0, 'Checking A', 'Checking', 4000, { required: 'Yes' }),
+    source(0, 'Salary', 'Yes', { usual: 1000, frequency: 'Monthly', day: 1, from: '2026-01-01' }),
+    source(1, 'Gifts', 'Yes', { closeDay: 20 }),
+    source(2, 'Rental', 'No'),
+    source(3, 'Bonus', 'Yes'),
+    recurringGift(0, 'Monthly pledge', 40, { day: 12 }),
+  ),
+  monthEnd: [
+    ...month('2026-04', { bal: { 0: 4600 }, inc: { 3: 250 } }),
+    ...month('2026-05', { bal: { 0: 5200 } }),
+    ...month('2026-06', { bal: { 0: 5900 } }),
+  ],
+  giving: givingRows([
+    { date: '2026-04-10', amount: 60, recipient: 'Charity A' },
+    { date: '2026-04-16', amount: 90, recipient: 'Charity B' },
+    { date: '2026-05-20', amount: 400, recipient: 'Charity A', household: 'No' },
+  ]),
+  incomeLog: logRows([
+    { date: '2026-04-10', amount: 300, source: 'Gifts', month: '2026-04' },
+    { date: '2026-04-20', amount: 200, source: 'Gifts', month: '2026-04' },
+    { date: '2026-04-12', amount: 75, source: 'Bonus', month: '2026-04' },
+    { date: '2026-05-21', amount: 120, source: 'gifts' },
+    { date: '2026-05-03', amount: 500, source: 'Rental' },
+    { date: '2026-06-02', amount: 80, source: 'Not a source' },
+    { date: '2026-06-09', source: 'Gifts', note: 'No amount yet' },
+  ]),
+});
+
+// Deposits entered in the app (the month's "Add a deposit"), edited, deleted and renamed: the app's own export writes
+// the Income log and Settings K, and Excel must compute the same results from what it wrote.
+SCENARIOS.push({
+  ...TITHE_DATED,
+  name: 'deposits-edited',
+  about: 'As tithe-dated, then in the app: deposits added in October and November, one changed, one deleted, '
+    + 'Gift given a close day, Pay renamed (its deposits follow) and a source added with a close day.',
+  edit: (data, entry) => {
+    const ym = (x) => data.months.findIndex((m) => m.ym === x);
+    entry.addDeposit(data, ym('2026-10'), 0, { date: d('2026-11-06'), amount: 450, note: 'Added in the app' });
+    entry.addDeposit(data, ym('2026-11'), 1, { date: d('2026-11-15'), amount: 60 });
+    entry.updateDeposit(data, 8, ym('2026-09'), { date: d('2026-09-25'), amount: 250, note: null }); // the 9/25 Pay deposit
+    entry.deleteDeposit(data, 10); // the 10/11 Pay deposit; its row is reused below
+    entry.setCloseDay(data, 1, 28);
+    entry.renameSetup(data, 'sources', 0, 'Wages');
+    entry.addSource(data, ym('2026-10'), { name: 'Tutoring', tithe: 'Yes', closeDay: 16 });
+    entry.addDeposit(data, ym('2026-10'), 3, { date: d('2026-10-16'), amount: 90 });
   },
 });

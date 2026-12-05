@@ -1,6 +1,8 @@
 // The calculation engine: the workbook's Calc and History sheets, rebuilt in JavaScript.
 // Per-month values use the Calc sheet's column names (row 5), so each one can be checked
 // against Excel cell by cell. Blank results ("" in Excel) are null.
+// FFOS 4.2: tithe by calendar month, worked out day by day (Calc FS:FV, History "Tithe by month"),
+// with dated deposits from the Income log. A 4.0/4.1 workbook has no Income log: its income counts on the 1st.
 
 import {
   isBlank, N, num, is, cmpValue, maxNums, minNums, round, mod,
@@ -15,16 +17,60 @@ const LIABILITY = ['Card', 'Loan'];
 const isAny = (v, list) => list.some((t) => is(v, t));
 const sign = (type) => (isAny(type, ASSET) ? 1 : isAny(type, LIABILITY) ? -1 : 0);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
-const QUARTERS = 60;
+const TITHE_MONTHS = 178; // History rows 25-202
+const TITHE_DAYS = 5420; // Calc FS6:FS5425, from the tracking-start month (never before March 2026)
 const FIRST_ROW = 6; // Calc row of the first month
 
 export const METRIC_NAMES = [
   'Net Worth', 'Liquid Cash', 'Investments', 'Retirement', 'Retirement + Investments', 'Card & Loan Balances',
   'Average Monthly Income', 'Average Monthly Household-Paid', 'Average Monthly Family-Paid', 'Average Monthly True Cost',
   'Income This Year', 'Giving This Year', 'Tithe-able Income This Year', 'Contributions This Year',
-  'Retirement Contributions This Year', 'Saved This Year', 'Tithe Owed This Quarter', 'Tithe Given This Quarter',
+  'Retirement Contributions This Year', 'Saved This Year', 'Tithe Owed This Month', 'Tithe Given This Month',
   'Tithe Balance Now', 'Average Monthly Giving', 'Specific Account',
 ];
+// Names from before FFOS 4.1. The generator renames them in a 4.1/4.2 workbook; a 4.0 file opened in the app may still
+// hold them in a goal, so they read as the month ones.
+const OLD_METRIC_NAMES = { 'tithe owed this quarter': 'Tithe Owed This Month', 'tithe given this quarter': 'Tithe Given This Month' };
+
+/** Excel's exact text match (MATCH or SUMIFS on a name): case-insensitive; a number matches only the same number. */
+export function sameName(a, b) {
+  if (isBlank(a) || isBlank(b)) return false;
+  if (typeof a === 'string' && typeof b === 'string') return a.toLowerCase() === b.toLowerCase();
+  return a === b;
+}
+
+/** The income source an Income log row names (Settings A45:A56), or -1. */
+export const logSourceIndex = (sources, name) => (isBlank(name) ? -1 : sources.findIndex((s) => sameName(s.name, name)));
+
+/**
+ * Income log column E: the suggested Month-End month (a first-of-month serial), or null. From the deposit's date and
+ * its source's "Statement closes on day": blank = the date's month; 1-15 = on or before that day, the month before;
+ * 16 or later = on or before that day, that month, after it the next month.
+ */
+export function suggestedMonth(row, sources) {
+  if (isBlank(row.date) || isBlank(row.source) || typeof row.date !== 'number') return null;
+  const k = logSourceIndex(sources, row.source);
+  const close = k < 0 || typeof sources[k].closeDay !== 'number' ? 0 : sources[k].closeDay;
+  const first = DATE(YEAR(row.date), MONTH(row.date), 1);
+  if (close === 0) return first;
+  const onOrBefore = DAYOF(row.date) <= close;
+  if (close <= 15) return onOrBefore ? EDATE(first, -1) : first;
+  return onOrBefore ? first : EDATE(first, 1);
+}
+
+/** Calc FN: the Month-End month a deposit counts in (its kept month D, else the suggestion), or null. */
+export function logMonth(row, sources) {
+  if (isBlank(row.date) || isBlank(row.amount)) return null;
+  if (typeof row.month === 'number') return DATE(YEAR(row.month), MONTH(row.month), 1);
+  return suggestedMonth(row, sources);
+}
+
+/** Calc FO: a deposit's tithe-able amount (its source is Tithe-able = Yes), else 0. */
+function logTithe(row, sources) {
+  if (isBlank(row.date)) return 0;
+  const k = logSourceIndex(sources, row.source);
+  return k >= 0 && is(sources[k].tithe, 'Yes') ? N(row.amount) : 0;
+}
 
 /** The value Excel sees in a Month-End input cell: a typed constant or a custom formula's result. */
 const cellValue = (c) => (c.kind === 'auto' ? null : c.value);
@@ -73,6 +119,21 @@ export function calculate(data, today) {
   const givingSum = (from, to, family, fromExclusive = false) =>
     sum(giving.filter((g) => (fromExclusive ? g.date > from : g.date >= from) && g.date <= to && g.family === family).map((g) => g.amount));
 
+  // Income log (FFOS 4.2): each deposit's month used and tithe-able amount (Calc FN:FO), grouped by month.
+  const log = (data.incomeLog ?? []).map((g) => ({
+    row: g.row, date: g.date, source: g.source, amount: typeof g.amount === 'number' ? g.amount : 0,
+    LgMonth: logMonth(g, sources), LgTithe: logTithe(g, sources), Suggested: suggestedMonth(g, sources),
+  }));
+  const logByMonth = new Map();
+  for (const g of log) {
+    if (g.LgMonth === null) continue;
+    if (!logByMonth.has(g.LgMonth)) logByMonth.set(g.LgMonth, []);
+    logByMonth.get(g.LgMonth).push(g);
+  }
+  /** A source's deposits counted in the month starting A (only those dated on or before `upTo`, when given). */
+  const logIncome = (s, A, upTo = null) => (isBlank(sources[s].name) ? 0
+    : sum((logByMonth.get(A) ?? []).filter((g) => sameName(g.source, sources[s].name) && (upTo === null || (typeof g.date === 'number' && g.date <= upTo))).map((g) => g.amount)));
+
   const requiredCount = accounts.filter((a) => is(a.required, 'Yes') && !isBlank(a.name) && !is(a.active, 'No')).length;
   const openingNetCash = sum(accounts.map((a) => sign(a.type) * N(a.opening)));
   const openingOwed = sum(accounts.map((a) => (isAny(a.type, LIABILITY) ? N(a.opening) : 0))); // Calc!EB65 (FFOS 3.9)
@@ -92,15 +153,20 @@ export function calculate(data, today) {
     // Income
     const inc = [];
     sources.forEach((src, s) => {
-      const auto = autoIncome(src, A, B, C);
+      // Automatic = the usual amount, plus the deposits on the Income log counted in this month (FFOS 4.2).
+      const auto = autoIncome(src, A, B, C) + logIncome(s, A);
       r[`Auto${s}`] = auto;
       const v = cellValue(m.income[s]);
       inc[s] = isBlank(v) ? auto : N(v);
       r[`Inc${s}`] = inc[s];
-      r[`PreAuto${s}`] = E !== 'open' || typedConst(m.income[s]) ? 0 : autoIncome(src, A, B, st.openingDate);
+      r[`PreAuto${s}`] = E !== 'open' || typedConst(m.income[s]) ? 0
+        : autoIncome(src, A, B, st.openingDate) + logIncome(s, A, typeof st.openingDate === 'number' ? st.openingDate : 0);
     });
     r.Income = sum(inc);
     r.TitheInc = B < cmpValue(st.titheStart) ? 0 : sum(inc.filter((_, s) => is(sources[s].tithe, 'Yes')));
+    // Tithe-able deposits counted in this month, and the rest of the tithe-able income (it counts on the 1st).
+    r.TitheLogM = sum((logByMonth.get(A) ?? []).map((g) => g.LgTithe));
+    r.TitheUnd = B < cmpValue(st.titheStart) ? 0 : r.TitheInc - r.TitheLogM;
     r.NotSureInc = sum(inc.filter((_, s) => is(sources[s].tithe, 'Not Sure')));
     // Tax (FFOS 3.8): income from taxable sources, and the part with no tax withheld.
     r.TaxableInc = sum(inc.filter((_, s) => is(sources[s].taxable, 'Yes')));
@@ -196,22 +262,63 @@ export function calculate(data, today) {
     r.RankInc = r.IncomeAvg ? incm : 0;
   }
 
-  // ---------- History: tithe by quarter ----------
+  // ---------- Tithe day by day (Calc FS:FY) ----------
+  // Due on a day: the rate times the tithe-able deposits dated that day (from the tracking start on), plus, on the 1st,
+  // that month's tithe-able income with no dated row. Given on a day: household-funded Giving rows dated that day and
+  // recurring donations paid that day. Pay counts before giving on the same day. With "Extra giving carries forward"
+  // = No the balance never goes below 0: anything given beyond what is owed is dropped right then.
+  const noCarry = is(st.carryExtra, 'No');
   const ms = typeof st.titheStart === 'number' ? st.titheStart : 0;
-  const msMonth = DATE(YEAR(ms), MONTH(ms), 1);
-  const quarters = [];
-  for (let q = 0; q < QUARTERS; q++) {
-    const start = q === 0 ? quarterStart(ms) : EDATE(quarters[q - 1].start, 3);
-    const prevF = q === 0 ? null : quarters[q - 1].balance;
-    const carried = q === 0 ? N(st.openingTithe) : is(st.carryExtra, 'No') ? Math.max(0, prevF) : prevF;
-    const due = round(num(st.titheRate) * sum(months.filter((r) => r.QStart === start).map((r) => r.TitheInc)), 2);
-    const given = sum(months.filter((r) => r.QStart === start && r.MonthStart >= msMonth).map((r) => r.Given));
-    const balance = round(carried + due - given, 2);
-    const label = start > today ? null : `Q${Math.floor((MONTH(start) - 1) / 3) + 1} ${YEAR(start)}`;
-    const status = label === null ? null : today < EDATE(start, 3) ? 'In progress' : balance <= 0 ? '✓ Settled' : 'Carried forward';
-    quarters.push({ label, start, carried, due, given, balance, status });
+  const dayStart = Math.max(DATE(YEAR(ms), MONTH(ms), 1), DATE(2026, 3, 1));
+  const tStart = cmpValue(st.titheStart);
+  const rate = num(st.titheRate);
+  const addTo = (map, key, v) => map.set(key, (map.get(key) ?? 0) + v);
+  const titheByDay = new Map();
+  for (const g of log) if (typeof g.date === 'number') addTo(titheByDay, Math.floor(g.date), g.LgTithe);
+  const undatedByDay = new Map(months.map((r) => [r.MonthStart, r.TitheUnd]));
+  const giveByDay = new Map();
+  for (const g of giving) if (!g.family) addTo(giveByDay, Math.floor(g.date), g.amount);
+  const recByDay = new Map(); // Calc FX:FY: each recurring donation's date in each month, and the amount it counts
+  for (const r of months) {
+    for (const x of recurring) {
+      const pay = isBlank(x.day) ? r.MonthEnd : DATE(YEAR(r.MonthStart), MONTH(r.MonthStart), minNums(x.day, DAYOF(r.MonthEnd)));
+      const counts = !(isBlank(x.amount) || is(x.household, 'No'))
+        && pay >= maxNums(r.MonthStart, x.from) && pay <= minNums(r.EffEnd, isBlank(x.until) ? r.EffEnd : x.until);
+      addTo(recByDay, pay, counts ? num(x.amount) : 0);
+    }
   }
-  const thisQ = quarters.find((q) => q.start === quarterStart(today));
+  const dayDue = new Float64Array(TITHE_DAYS), dayGiven = new Float64Array(TITHE_DAYS), dayBal = new Float64Array(TITHE_DAYS);
+  let bal = N(st.openingTithe);
+  for (let k = 0; k < TITHE_DAYS; k++) {
+    const d = dayStart + k;
+    const dated = d >= tStart ? (titheByDay.get(d) ?? 0) : 0;
+    const undated = DAYOF(d) === 1 ? (undatedByDay.get(d) ?? 0) : 0;
+    dayDue[k] = round(rate * (dated + undated), 2);
+    dayGiven[k] = (giveByDay.get(d) ?? 0) + (recByDay.get(d) ?? 0);
+    bal = round(noCarry ? Math.max(0, bal + dayDue[k] - dayGiven[k]) : bal + dayDue[k] - dayGiven[k], 2);
+    dayBal[k] = bal;
+  }
+
+  // ---------- History: tithe by month ----------
+  const titheMonths = [];
+  for (let q = 0; q < TITHE_MONTHS; q++) {
+    const prev = titheMonths[q - 1];
+    const start = q === 0 ? DATE(YEAR(ms), MONTH(ms), 1) : EDATE(prev.start, 1);
+    const end = EOMONTH(start, 0);
+    const carried = q === 0 ? N(st.openingTithe) : noCarry ? Math.max(0, prev.balance) : prev.balance;
+    let due = 0, given = 0;
+    for (let k = Math.max(0, start - dayStart); k <= Math.min(TITHE_DAYS - 1, end - dayStart); k++) {
+      due += dayDue[k];
+      given += dayGiven[k];
+    }
+    const k = end - dayStart;
+    const balance = k >= 0 && k < TITHE_DAYS ? dayBal[k] : round(carried + due - given, 2);
+    const label = start > today ? null : monYear(start);
+    const status = label === null ? null : today < EDATE(start, 1) ? 'In progress' : balance <= 0 ? '✓ Settled' : 'Carried forward';
+    titheMonths.push({ label, start, carried, due, given, balance, status, extra: round(balance - (carried + due - given), 2) });
+  }
+  const thisM = titheMonths.find((t) => t.start === DATE(YEAR(today), MONTH(today), 1));
+  const titheDays = { start: dayStart, due: dayDue, given: dayGiven, balance: dayBal };
 
   // ---------- Metrics (Calc!EA:EB) ----------
   const latestRow = Math.max(0, ...months.map((r) => r.RowIfDone));
@@ -263,7 +370,7 @@ export function calculate(data, today) {
   const avgFamOut = avgFam === null ? N(st.fallbackFamily) : avgFam;
   const avgHHOut = avgHH === null ? N(st.fallbackHousehold) : avgHH;
   const openingNetWorth = openingNetCash + sum(investments.map((inv) => N(inv.opening)));
-  const owedThisQ = thisQ ? thisQ.carried + thisQ.due : 0;
+  const owedThisMonth = thisM ? thisM.carried + thisM.due : 0;
 
   const metrics = {
     'Latest done row (0 = none)': latestRow,
@@ -283,17 +390,17 @@ export function calculate(data, today) {
     'Contributions This Year': sum(investments.map((inv) => (!isBlank(inv.name) && openYearThis ? N(inv.contributedThisYear) : 0))) + yearSum('Contrib', (r) => r.Future === 0),
     'Retirement Contributions This Year': sum(investments.map((inv) => (!isBlank(inv.name) && openYearThis && is(inv.type, 'Retirement') ? N(inv.contributedThisYear) : 0))) + yearSum('RetDep', (r) => r.Future === 0),
     'Saved This Year': yearSum('Saved'),
-    'Tithe Owed This Quarter': Math.max(0, owedThisQ),
-    'Tithe Given This Quarter': thisQ ? thisQ.given : 0,
-    'Tithe Balance Now': thisQ ? thisQ.balance : 0,
+    'Tithe Owed This Month': Math.max(0, owedThisMonth),
+    'Tithe Given This Month': thisM ? thisM.given : 0,
+    'Tithe Balance Now': thisM ? thisM.balance : 0,
     'Average Monthly Giving': average('Given', 'RankInc') ?? 0,
     'Specific Account': 0,
     'Taxable Income Received This Year': yearSum('TaxableInc'),
     '…of Which No Tax Withheld': yearSum('UnwithheldInc'),
     'Tax-Deductible Giving This Year': yearSum('DeductGive'),
     'Opening net cash': openingNetCash,
-    'Tithe owed this quarter (carried in + due)': owedThisQ,
-    'Tithe given this quarter': thisQ ? thisQ.given : 0,
+    'Tithe owed this month (carried in + due)': owedThisMonth,
+    'Tithe given this month': thisM ? thisM.given : 0,
     'Liquid assets now': liquid,
     'Investments now': invNow,
     'Retirement now': retNow,
@@ -313,7 +420,8 @@ export function calculate(data, today) {
   // ---------- Goals (Calc!EA70:EH89) ----------
   const metricByName = (name) => {
     if (typeof name !== 'string') return 0;
-    const i = METRIC_NAMES.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+    const wanted = OLD_METRIC_NAMES[name.toLowerCase()] ?? name;
+    const i = METRIC_NAMES.findIndex((n) => n.toLowerCase() === wanted.toLowerCase());
     return i < 0 ? 0 : metrics[METRIC_NAMES[i]];
   };
   const accountByName = (name) => {
@@ -325,11 +433,11 @@ export function calculate(data, today) {
     const named = !isBlank(g.name);
     const base = isBlank(g.basedOn) ? 0 : is(g.basedOn, 'Specific Account') ? accountByName(g.account) : metricByName(g.basedOn);
     if (!named) return { slot, name: null, base, current: null, target: null, remaining: null, status: null, progress: null, note: null };
-    const current = is(g.type, 'Tithe Balance') ? metrics['Tithe Given This Quarter']
+    const current = is(g.type, 'Tithe Balance') ? metrics['Tithe Given This Month']
       : is(g.currentFrom, 'Specific Account') ? accountByName(g.account) : metricByName(g.currentFrom);
     const target = is(g.type, 'Percentage') ? (base * N(g.target)) / 100
       : is(g.type, 'Multiple') ? base * N(g.target)
-      : is(g.type, 'Tithe Balance') ? metrics['Tithe Owed This Quarter']
+      : is(g.type, 'Tithe Balance') ? metrics['Tithe Owed This Month']
       : N(g.target);
     const payDown = is(g.type, 'Pay Down To');
     const remaining = payDown ? Math.max(0, current - target) : Math.max(0, target - current);
@@ -342,7 +450,7 @@ export function calculate(data, today) {
           : `Need ${dollars(remaining / Math.max(1, (YEAR(g.targetDate) - YEAR(today)) * 12 + MONTH(g.targetDate) - MONTH(today) + 1))}/mo to ${monYear(g.targetDate)}`;
       } else if (is(g.type, 'Annual Contribution')) {
         note = `Need ${dollars(remaining / Math.max(1, 12 - MONTH(today) + 1))}/mo rest of year`;
-      } else if (is(g.type, 'Tithe Balance')) note = 'This quarter';
+      } else if (is(g.type, 'Tithe Balance')) note = 'This month';
     }
     return { slot, name: g.name, type: g.type, base, current, target, remaining, status, progress, note };
   });
@@ -393,11 +501,11 @@ export function calculate(data, today) {
       thisYear: { income: metrics['Income This Year'], household: yearSum('HHSpend'), family: yearSum('Family'), trueCost: yearSum('TrueCost'), oneTime: yearSum('OneTime'), given: metrics['Giving This Year'], invested: metrics['Contributions This Year'], saved: metrics['Saved This Year'] },
     },
     tax: data.hasTax ? { received: metrics['Taxable Income Received This Year'], unwithheld: metrics['…of Which No Tax Withheld'], deductible: metrics['Tax-Deductible Giving This Year'] } : null,
-    tithe: { balance: metrics['Tithe Balance Now'], givenThisQuarter: metrics['Tithe Given This Quarter'], owedThisQuarter: metrics['Tithe Owed This Quarter'] },
+    tithe: { balance: metrics['Tithe Balance Now'], givenThisMonth: metrics['Tithe Given This Month'], owedThisMonth: metrics['Tithe Owed This Month'] },
     goals: goalRows.filter((g) => g.name !== null),
     accounts: rows.filter((r) => r.rank !== null).sort((a, b) => a.rank - b.rank),
     health,
   };
 
-  return { today, months, quarters, metrics, accounts: rows, goals: goalRows, health, dashboard };
+  return { today, months, titheMonths, titheDays, incomeLog: log, metrics, accounts: rows, goals: goalRows, health, dashboard };
 }

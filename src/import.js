@@ -7,7 +7,7 @@ import { makeRef, numToCol } from './cellref.js';
 import { is } from './excel.js';
 import {
   SHEET, FIRST_COL, MONTH_COUNT, FIRST_MONTH, MONTH_END_ROWS, GIVING_FIRST_ROW, GIVING_LAST_ROW,
-  automaticFormula, dateSerial, LAYOUT,
+  INCOME_LOG_FIRST_ROW, INCOME_LOG_LAST_ROW, INCOME_LOG_COLS, automaticFormula, dateSerial, LAYOUT,
 } from './ffos.js';
 
 export { LAYOUT }; // the Settings tables, defined in ffos.js
@@ -44,9 +44,9 @@ function inputCell(cell, ref) {
 
 export class WorkbookError extends Error {}
 
-const MIN_MAJOR = 4; // FFOS 4.0: neutral wording, tax option, change in amount owed
+const MIN_MAJOR = 4; // FFOS 4.0: neutral wording, tax option, change in amount owed. 4.2 adds the Income log.
 
-/** bytes (ArrayBuffer | Uint8Array) -> app data. Throws WorkbookError when it isn't an FFOS 3.6 file. */
+/** bytes (ArrayBuffer | Uint8Array) -> app data. Throws WorkbookError when it isn't an FFOS 4.x file. */
 export async function importWorkbook(bytes) {
   let wb;
   try {
@@ -108,6 +108,17 @@ export async function importWorkbook(bytes) {
   const dash = wb.sheets.has('Dashboard') ? readCells(await sheetXml(wb, 'Dashboard'), ss, (r) => r === 'F18') : new Map();
   const hasOwedTrend = /^Calc!\$EA\$103$/.test(dash.get('F18')?.formula?.text ?? '');
 
+  // FFOS 4.2: the Income log (dated deposits, for tithe by date). Older workbooks have none.
+  const hasIncomeLog = wb.sheets.has(SHEET.incomeLog);
+  const incomeLog = [];
+  if (hasIncomeLog) {
+    const lgCells = readCells(await sheetXml(wb, SHEET.incomeLog), ss);
+    for (let r = INCOME_LOG_FIRST_ROW; r <= INCOME_LOG_LAST_ROW; r++) {
+      const row = { row: r, ...Object.fromEntries(Object.entries(INCOME_LOG_COLS).map(([k, c]) => [k, raw(lgCells.get(`${c}${r}`))])) };
+      if (Object.entries(row).some(([k, v]) => k !== 'row' && v !== null)) incomeLog.push(row);
+    }
+  }
+
   const giving = [];
   for (let r = GIVING_FIRST_ROW; r <= GIVING_LAST_ROW; r++) {
     const g = (c) => raw(gvCells.get(`${c}${r}`));
@@ -121,6 +132,7 @@ export async function importWorkbook(bytes) {
     hasOwedTrend,
     exportStamp: await readStamp(wb), // when this app last exported this file (ISO), or null
     hasTax,
+    hasIncomeLog,
     settings,
     accounts: table(LAYOUT.accounts),
     investments: table(LAYOUT.investments),
@@ -129,5 +141,6 @@ export async function importWorkbook(bytes) {
     goals: table(LAYOUT.goals),
     months,
     giving,
+    incomeLog,
   };
 }

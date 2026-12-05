@@ -55,12 +55,13 @@ test('the page has no inline scripts, inline handlers, inline styles or outside 
   }
 });
 
-test('no personal-data files: only the two synthetic workbook fixtures, no exports, backups or keys', () => {
+test('no personal-data files: only the synthetic workbook fixtures, no exports, backups or keys', () => {
   const skip = new Set(['.git', 'node_modules', 'test-output']);
   const walk = (dir, rel = '') => readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
     skip.has(d.name) ? [] : d.isDirectory() ? walk(new URL(`${d.name}/`, dir), `${rel}${d.name}/`) : [`${rel}${d.name}`]);
   const files = walk(root);
-  const allowedBooks = ['fixtures/ffos-template.xlsx', 'fixtures/ffos-template-excel.xlsx'];
+  // The blank template (FFOS 4.2), its Excel-saved copy, and the older FFOS 4.0 template (to prove it still opens).
+  const allowedBooks = ['fixtures/ffos-template.xlsx', 'fixtures/ffos-template-excel.xlsx', 'fixtures/ffos-4.0-template.xlsx'];
   const risky = /\.(xlsx|xlsm|xls|csv|vcf|ods|numbers|zip|bak|db|sqlite|json\.gz|pem|key|p12|env)$|(^|\/)\.env/i;
   const found = files.filter((f) => risky.test(f) && !allowedBooks.includes(f));
   assert.deepEqual(found, [], 'personal-data file types must not be committed');

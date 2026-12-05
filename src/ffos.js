@@ -1,9 +1,9 @@
-// FFOS workbook layout (version 3.6): which cells are inputs, and how to edit them.
+// FFOS workbook layout (version 4.2; 4.0 and 4.1 have no Income log): which cells are inputs, and how to edit them.
 
 import { makeRef, parseRef, formulaRefs, rewriteRefs, numToCol } from './cellref.js';
 import { FORMULA_MAP } from './formula-map.js';
 
-export const SHEET = { monthEnd: 'Month-End', giving: 'Giving', settings: 'Settings' };
+export const SHEET = { monthEnd: 'Month-End', giving: 'Giving', settings: 'Settings', incomeLog: 'Income log' };
 
 // Month-End: one column per month, C = March 2026 ... FX = December 2040.
 export const FIRST_MONTH = { year: 2026, month: 3 };
@@ -26,12 +26,19 @@ export const GIVING_FIRST_ROW = 7;
 export const GIVING_LAST_ROW = 2006;
 export const GIVING_COLS = { date: 'A', amount: 'B', recipient: 'C', paidFrom: 'D', household: 'E', note: 'F', deductible: 'G' };
 
+// Income log (FFOS 4.2): rows 7-606. A date, B amount, C source (a Settings A45:A56 name), D Month-End month
+// (a kept value; the app writes the month being closed), E the suggested month (a formula, never written), F note.
+export const INCOME_LOG_FIRST_ROW = 7;
+export const INCOME_LOG_LAST_ROW = 606;
+export const INCOME_LOG_COLS = { date: 'A', amount: 'B', source: 'C', month: 'D', note: 'F' };
+
 // Settings: the tables of rows (one row per slot, a blank name = an unused slot), column A onwards.
 export const LAYOUT = {
   accounts: { first: 19, count: 14, cols: ['name', 'type', 'opening', 'estimate', 'active', 'required', 'notes'] },
   investments: { first: 36, count: 6, cols: ['name', 'type', 'opening', 'contributed', 'contributedThisYear', 'estimate', 'active', 'notes'] },
   // Columns I-J (sources) and H (recurring) exist from FFOS 3.8 on (the tax option); blank before.
-  sources: { first: 45, count: 12, cols: ['name', 'tithe', 'usual', 'frequency', 'day', 'from', 'until', 'notes', 'taxable', 'withheld'] },
+  // Column K (sources) is "Statement closes on day" (1-31 or blank), from FFOS 4.2 on.
+  sources: { first: 45, count: 12, cols: ['name', 'tithe', 'usual', 'frequency', 'day', 'from', 'until', 'notes', 'taxable', 'withheld', 'closeDay'] },
   recurring: { first: 60, count: 6, cols: ['name', 'amount', 'day', 'from', 'until', 'household', 'notes', 'deductible'] },
   goals: { first: 69, count: 20, cols: ['name', 'type', 'target', 'basedOn', 'currentFrom', 'account', 'targetDate'] },
 };
@@ -133,6 +140,29 @@ export function givingEdits(rows, { tax = false } = {}) {
     edits.set(`B${r}`, g.amount ?? null);
     for (const k of ['recipient', 'paidFrom', 'household', 'note', ...(tax ? ['deductible'] : [])]) {
       edits.set(`${GIVING_COLS[k]}${r}`, g[k] ? String(g[k]) : null);
+    }
+  }
+  return edits;
+}
+
+/**
+ * Income log edits (FFOS 4.2). rows: [{row, date, amount, source, month, note}] (row = sheet row). date and month
+ * are Excel serials (month = the first of the Month-End month). A row with only {row} clears it. Column E (the
+ * suggested month) is a formula and is never written.
+ */
+export function incomeLogEdits(rows) {
+  const edits = new Map();
+  for (const g of rows) {
+    if (!(g.row >= INCOME_LOG_FIRST_ROW && g.row <= INCOME_LOG_LAST_ROW)) throw new Error(`Income log row ${g.row} is outside the log.`);
+    for (const [k, col] of Object.entries(INCOME_LOG_COLS)) {
+      const v = g[k] ?? null;
+      const ref = `${col}${g.row}`;
+      if (v === null || v === '') edits.set(ref, null);
+      else if (k === 'source' || k === 'note') edits.set(ref, typeof v === 'number' && k === 'source' ? v : String(v));
+      else {
+        if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${ref}: a number is expected.`);
+        edits.set(ref, v);
+      }
     }
   }
   return edits;

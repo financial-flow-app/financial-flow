@@ -241,3 +241,19 @@ button.tile { text-align: left; font: inherit; color: inherit; }
 .setup-form { padding-top: 4px; }
 .setup-form .form-grid { margin-bottom: 6px; }
 .setup-full { margin: 8px 0 0; }
+
+/* Dated deposits under an income source (FFOS 4.2) */
+.deposits { grid-column: 1 / -1; padding: 0 0 8px 14px; }
+.deposits p.help { margin: 4px 0; }
+.deposit { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: 4px 0; font-size: 0.9rem; }
+.deposit small { display: block; color: var(--muted); }
+.deposit .amt { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.deposits .add-btn { min-height: 40px; }
+
+/* Giving: tithe by month */
+#tithe-months { margin: 4px 0 8px; }
+#tithe-months summary { min-height: var(--tap); display: flex; align-items: center; color: var(--accent); font-weight: 600; cursor: pointer; }
+.tithe-month { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 0.9rem; }
+.tithe-month small { display: block; color: var(--muted); }
+.tithe-month small.tithe-status { display: inline; }
+.tithe-month .amt { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }

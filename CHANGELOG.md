@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- **Tithe by month, worked out by date.** Tithe is now kept by calendar month instead of by quarter. Each dated deposit adds its tithe on its own date; income with no date counts on the 1st of its month; each donation pays down what is owed when it is given, and on the same day pay counts first. When extra giving doesn't carry forward, anything given beyond what is owed is dropped at once.
+- **Dated deposits.** Inside a month in the Ledger, each tithe-able income source has **+ Add a deposit** (date, amount, an optional note). A deposit stays in the month where you added it, whatever its date, and the source's grey amount includes it. Tap a deposit to change or delete it. Renaming a source keeps its deposits with it.
+- **Statement closes on day**, from the ⋯ beside an income source (or when adding one): it suggests the month for deposits typed in Excel without one.
+- The Dashboard and Giving show **this month's** tithe ("This month: $X given of $Y owed"). Giving lists **tithe by month**: carried in, due, given, the balance, and any extra that wasn't counted.
+- New wording for which month a statement belongs to: each month holds the statements that cover most of it (a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month). Type each statement's own ending balance (cards: the statement's new balance). Income and money moved into investments go in the month of the statement they appear on.
+- Reads FFOS 4.2 workbooks (the new Income log sheet and close days) and still opens FFOS 4.0 and 4.1; dated deposits need the workbook updated to 4.2. Export writes only the deposits and close days you changed; every formula stays as it was.
+
 ## 0.8.2
 
 - Clearer balance wording in the Ledger: every balance is as of the last day of the month, and a card or loan is what was owed that day (its current balance, not the statement). A statement balance is from a different day than the bank balances, so a card payment made in between was counted as spending one month and taken back the next. Paying a card early or in parts doesn't change spending, as long as every balance is from the same day.
