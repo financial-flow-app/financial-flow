@@ -23,11 +23,30 @@ const plain = (v) =>
 const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const when = (ms) => (ms ? dayFmt.format(new Date(ms)) : 'never');
 
+const THEME_KEY = 'financial-flow-theme';
+const THEME_OPTIONS = [['system', 'Phone setting'], ['light', 'Light'], ['dark', 'Dark']];
+function getTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'system';
+  } catch {
+    return 'system';
+  }
+}
+function setTheme(val) {
+  try {
+    if (val === 'light' || val === 'dark') localStorage.setItem(THEME_KEY, val);
+    else localStorage.removeItem(THEME_KEY);
+  } catch {}
+  dispatchEvent(new Event('ff-theme'));
+  render();
+}
+
 const state = {
   original: null, base: null, data: null, fileName: null, importedAt: null, lastExport: null,
   exported: null, exportedAt: null, // what this phone last exported, for the older-copy check
   out: null, today: todaySerial(), tab: 'dashboard' /* dashboard, ledger, giving or goals */, gift: null, goal: null /* null, 'new' or a slot */, entry: null /* the month open in the Ledger, or null for its list */,
-  page: null /* 'workbook' or 'checks', open over the current tab */, persisted: false, message: null,
+  page: null /* 'workbook' or 'checks', open over the current tab */, persisted: false, message: null, busy: null,
   // App updates and install (see setupServiceWorker)
   waiting: null, waitingVersion: null, updating: false, installPrompt: null,
   installed: matchMedia('(display-mode: standalone)').matches,
@@ -72,7 +91,7 @@ function flush() {
   if (state.data) return store.setMany({ data: state.data }).catch(showStorageError);
 }
 function showStorageError(e) {
-  state.message = `Couldn't save on this phone (${e?.message || e}). Export soon so nothing is lost.`;
+  state.message = { tone: 'bad', text: `Couldn't save on this phone (${e?.message || e}). Export soon so nothing is lost.` };
   render();
 }
 addEventListener('pagehide', flush);
@@ -86,7 +105,7 @@ async function load() {
     const values = await Promise.all(keys.map(store.get));
     keys.forEach((k, i) => (state[k] = values[i] ?? null));
   } catch (e) {
-    state.message = `This browser won't let the app store data (${e?.message || e}).`;
+    state.message = { tone: 'bad', text: `This browser won't let the app store data (${e?.message || e}). Allow site data or leave private browsing, then reload.` };
   }
   if (state.data) recalc();
   state.persisted = await store.persisted();
@@ -156,67 +175,89 @@ async function doInstall() {
 // ---------- import / export ----------
 
 async function doImport(file) {
-  if (!file) return;
+  if (!file || state.busy) return;
   const n = changes();
   if (n > 0 && !confirm(`You have ${n} ${n === 1 ? 'entry' : 'entries'} that ${n === 1 ? "isn't" : "aren't"} exported yet. Importing replaces them. Import anyway?`)) return;
-  let data;
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  state.busy = 'import';
+  render();
   try {
-    data = await importWorkbook(bytes);
-  } catch (e) {
-    state.message = e instanceof WorkbookError ? e.message : `Couldn't read that file (${e?.message || e}).`;
-    return render();
+    let bytes, data;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      data = await importWorkbook(bytes);
+    } catch (e) {
+      state.message = {
+        tone: 'bad',
+        text: e instanceof WorkbookError ? e.message : `Couldn't read that file (${e?.message || e}). Check that it is an undamaged .xlsx file and try again.`,
+      };
+      return;
+    }
+    // Is this an older copy than what the phone last sent? (cross-checks the stamp inside the file)
+    const older = entry.olderCopyCheck({ exported: state.exported, exportedAt: state.exportedAt }, data);
+    if (older.warn) {
+      const from = older.stamp ? `comes from the export of ${stampText(older.stamp)}` : "wasn't exported by this phone";
+      const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null, older.deposits ? 'Deposits' : null].filter(Boolean).join('; ');
+      if (!confirm(`This file (${file.name}) ${from}, but this phone last exported on ${stampText(state.exportedAt)}. ` +
+        `It differs from that export in ${older.missing} ${older.missing === 1 ? 'entry' : 'entries'}${where ? ` (${where})` : ''}. ` +
+        'It may be an older copy. Import anyway?')) return;
+    }
+    Object.assign(state, {
+      original: bytes, base: data, data: structuredClone(data), fileName: file.name, importedAt: Date.now(), message: null,
+    });
+    let saved = true;
+    await store.setMany({ original: state.original, base: state.base, data: state.data, fileName: state.fileName, importedAt: state.importedAt })
+      .catch((e) => { saved = false; showStorageError(e); });
+    const storageMsg = saved ? null : state.message;
+    state.persisted = await store.persist();
+    recalc();
+    state.busy = null;
+    navigate({ tab: 'ledger', entry: entry.nextMonthToFill(state.out, state.today) });
+    if (storageMsg) { state.message = storageMsg; render(); }
+  } finally {
+    if (state.busy) { state.busy = null; render(); }
   }
-  // Is this an older copy than what the phone last sent? (cross-checks the stamp inside the file)
-  const older = entry.olderCopyCheck({ exported: state.exported, exportedAt: state.exportedAt }, data);
-  if (older.warn) {
-    const from = older.stamp ? `comes from the export of ${stampText(older.stamp)}` : "wasn't exported by this phone";
-    const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null, older.deposits ? 'Deposits' : null].filter(Boolean).join('; ');
-    if (!confirm(`This file (${file.name}) ${from}, but this phone last exported on ${stampText(state.exportedAt)}. ` +
-      `It differs from that export in ${older.missing} ${older.missing === 1 ? 'entry' : 'entries'}${where ? ` (${where})` : ''}. ` +
-      'It may be an older copy. Import anyway?')) return;
-  }
-  Object.assign(state, {
-    original: bytes, base: data, data: structuredClone(data), fileName: file.name, importedAt: Date.now(), message: null,
-  });
-  await store.setMany({ original: state.original, base: state.base, data: state.data, fileName: state.fileName, importedAt: state.importedAt })
-    .catch(showStorageError);
-  state.persisted = await store.persist();
-  recalc();
-  navigate({ tab: 'ledger', entry: entry.nextMonthToFill(state.out, state.today) });
 }
 
 async function doExport() {
-  await flush();
-  const wb = await openWorkbook(state.original);
-  const now = new Date();
-  const stamp = now.toISOString();
-  const bytes = await exportWorkbook(wb, entry.workbookEdits(state.base, state.data), { stamp });
-  const file = new File([bytes], entry.exportFileName(state.fileName, now), { type: XLSX_TYPE });
-  let sent = false;
-  if (navigator.canShare?.({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: file.name });
-      sent = true;
-    } catch (e) {
-      if (e?.name === 'AbortError') return; // the user closed the share sheet
-    }
-  }
-  if (!sent) {
-    const url = URL.createObjectURL(file);
-    h('a', { href: url, download: file.name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
-  const exportedData = structuredClone({ ...state.data, exportStamp: stamp });
-  Object.assign(state, {
-    original: bytes, base: exportedData, data: structuredClone(exportedData), exported: structuredClone(exportedData), exportedAt: stamp,
-    fileName: file.name, lastExport: now.getTime(), message: `Exported ${file.name}.`,
-  });
-  await store.setMany({
-    original: state.original, base: state.base, data: state.data, exported: state.exported,
-    exportedAt: state.exportedAt, fileName: state.fileName, lastExport: state.lastExport,
-  }).catch(showStorageError);
+  if (state.busy || !state.data) return;
+  state.busy = 'export';
   render();
+  try {
+    await flush();
+    const wb = await openWorkbook(state.original);
+    const now = new Date();
+    const stamp = now.toISOString();
+    const bytes = await exportWorkbook(wb, entry.workbookEdits(state.base, state.data), { stamp });
+    const file = new File([bytes], entry.exportFileName(state.fileName, now), { type: XLSX_TYPE });
+    let sent = false;
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: file.name });
+        sent = true;
+      } catch (e) {
+        if (e?.name === 'AbortError') return; // the user closed the share sheet
+      }
+    }
+    if (!sent) {
+      const url = URL.createObjectURL(file);
+      h('a', { href: url, download: file.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    const exportedData = structuredClone({ ...state.data, exportStamp: stamp });
+    Object.assign(state, {
+      original: bytes, base: exportedData, data: structuredClone(exportedData), exported: structuredClone(exportedData), exportedAt: stamp,
+      fileName: file.name, lastExport: now.getTime(), message: { tone: 'info', text: `Exported ${file.name}.` },
+    });
+    await store.setMany({
+      original: state.original, base: state.base, data: state.data, exported: state.exported,
+      exportedAt: state.exportedAt, fileName: state.fileName, lastExport: state.lastExport,
+    }).catch(showStorageError);
+  } catch (e) {
+    state.message = { tone: 'bad', text: `Couldn't export the workbook (${e?.message || e}). Try again.` };
+  } finally {
+    state.busy = null;
+    render();
+  }
 }
 
 /** "Oct 17, 2026, 2:32 PM" from an ISO time. */
@@ -252,7 +293,17 @@ function render() {
       h('span', {}, state.waitingVersion ? `Version ${state.waitingVersion} is ready.` : 'A new version is ready.'),
       h('button', { type: 'button', class: 'btn primary', onclick: doUpdate }, 'Update')));
   }
-  if (state.message) banners.push(h('p', { class: 'status tone-info', role: 'status' }, state.message));
+  if (state.message) {
+    const msg = typeof state.message === 'string' ? { tone: 'info', text: state.message } : state.message;
+    if (msg.tone === 'bad') {
+      const text = msg.text.startsWith('⚠') ? msg.text : `⚠ ${msg.text}`;
+      banners.push(h('div', { class: 'status tone-bad status-alert', role: 'alert' },
+        h('span', {}, text),
+        h('button', { type: 'button', class: 'status-close', 'aria-label': 'Close message', title: 'Close', onclick: () => { state.message = null; render(); } }, '×')));
+    } else {
+      banners.push(h('p', { class: 'status tone-info', role: 'status' }, msg.text));
+    }
+  }
   main.replaceChildren(...banners, screen);
   updateChip();
 }
@@ -272,8 +323,9 @@ function updateChip() {
 }
 
 function importButton(label, primary = false) {
-  return h('label', { class: `btn file-label${primary ? ' primary' : ''}` }, label,
-    h('input', { type: 'file', accept: `.xlsx,${XLSX_TYPE}`, onchange: (e) => doImport(e.target.files[0]) }));
+  const busy = state.busy === 'import';
+  return h('label', { class: `btn file-label${primary ? ' primary' : ''}` }, busy ? 'Importing…' : label,
+    h('input', { type: 'file', accept: `.xlsx,${XLSX_TYPE}`, disabled: state.busy !== null, onchange: (e) => doImport(e.target.files[0]) }));
 }
 
 function noDataScreen() {
@@ -348,22 +400,22 @@ function monthScreen(i) {
   if (view.phase === 'pre') {
     sections.push(h('section', { class: 'card' }, h('p', { class: 'help' }, 'Before the opening date, balances aren\'t used. Income and giving still count toward tithe.')));
   } else {
-    sections.push(card('Balances', 'Each month holds the statements that cover most of it: a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month. Type each statement\'s own ending balance (cards: the statement\'s new balance).',
+    sections.push(card('Balances', howTo('Each month holds the statements that cover most of it: a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month. Type each statement\'s own ending balance (cards: the statement\'s new balance).'),
       [view.accounts.map((f) => field(i, f, false, manage('accounts', f, { retired: f.retired }))),
         addForm(i, 'accounts')],
       h('span', { class: 'count', id: 'missing-count' })));
   }
   const hasLog = !!state.data.hasIncomeLog;
   const incomeHelp = !view.income.length ? 'No income sources yet.'
-    : `Income goes in the month of the statement it appears on. Grey = automatic: ${hasLog ? 'the usual pay from Settings plus the deposits listed' : 'the usual pay from Settings'}. Type to change it.`;
+    : `Income goes in the month of the statement it appears on. Italic numbers marked AUTO are automatic: ${hasLog ? 'the usual pay from Settings plus the deposits listed' : 'the usual pay from Settings'}. Type to change it.`;
   // FFOS 4.0/4.1 has no Income log: dated deposits need the workbook updated first.
   const logNote = !hasLog && view.income.some((f) => /tithe-able/.test(f.hint ?? ''))
     ? h('p', { class: 'help', id: 'log-note' }, 'To add dated deposits, update the workbook to FFOS 4.2.') : null;
-  sections.push(card('Income', incomeHelp,
+  sections.push(card('Income', view.income.length ? howTo(incomeHelp) : incomeHelp,
     [logNote, view.income.map((f) => [field(i, f, false, manage('sources', f, { ended: f.ended, closeDay: f.closeDay })), depositsBlock(i, f)]), addForm(i, 'sources')]));
   sections.push(card('Costs', null, [field(i, view.family), field(i, view.oneTime)]));
   if (view.phase !== 'pre') {
-    sections.push(card('Investments', view.investments.length ? 'Each statement\'s ending value, and money moved in (+) or out (−) in the month of the statement it appears on.' : 'No investment accounts yet.',
+    sections.push(card('Investments', view.investments.length ? howTo('Each statement\'s ending value, and money moved in (+) or out (−) in the month of the statement it appears on.') : 'No investment accounts yet.',
       [view.investments.flatMap((f) => [field(i, f, false, manage('investments', f, { retired: f.retired })), field(i, f.deposit, true)]),
         addForm(i, 'investments')]));
   }
@@ -371,6 +423,8 @@ function monthScreen(i) {
     h('h2', {}, h('label', { for: 'note' }, 'Note')),
     h('textarea', { id: 'note', maxlength: 500, onchange: (e) => { entry.setNote(state.data, i, e.target.value); afterChange(i); } }, view.note ?? '')));
   sections.push(h('section', { class: 'card' }, h('h2', {}, 'This month'), h('dl', { class: 'results', id: 'results' })));
+  // The end of the month: what's left, or that it's in and how to keep it (filled by refreshMonth).
+  sections.push(h('section', { class: 'card month-done', id: 'month-done', 'aria-live': 'polite' }));
 
   const frag = h('div', {}, sections);
   queueMicrotask(() => refreshMonth(i));
@@ -383,7 +437,14 @@ function monthLabel(r) {
 }
 
 function card(title, help, fields, extra = null) {
-  return h('section', { class: 'card' }, h('h2', {}, title, extra), help ? h('p', { class: 'help' }, help) : null, fields);
+  const helpEl = !help ? null : typeof help === 'string' ? h('p', { class: 'help' }, help) : help;
+  return h('section', { class: 'card' }, h('h2', {}, title, extra), helpEl, fields);
+}
+
+/** How-to text for a month's cards: shown in full until the first month is finished, then folded. */
+function howTo(text) {
+  if (!state.out.metrics['Latest done row (0 = none)']) return h('p', { class: 'help' }, text);
+  return h('details', { class: 'how-to' }, h('summary', {}, 'How to fill this'), h('p', { class: 'help' }, text));
 }
 
 const SETUP_WORDS = {
@@ -589,11 +650,12 @@ function field(i, f, sub = false, manage = null) {
   const panel = manage ? managePanel(manage) : null;
   const more = manage ? h('button', { type: 'button', class: 'manage', 'aria-label': `More for ${f.label}`, title: 'Rename or close',
     onclick: () => { panel.hidden = !panel.hidden; } }, '⋯') : null;
+  const wrap = h('div', { class: `input-wrap${sign ? ' has-sign' : ''}` }, sign, input, isFormula ? null : clear);
   const el = h('div', { class: `field${sub ? ' sub' : ''}` },
     h('div', { class: 'field-name' },
       h('label', { for: id }, f.label, f.required ? h('span', { class: 'req' }, 'required') : null, hint ? h('span', { class: 'hint' }, hint) : null),
       more),
-    h('div', { class: `input-wrap${sign ? ' has-sign' : ''}` }, sign, input, isFormula ? null : clear),
+    wrap,
     error, panel);
   const commit = (value) => {
     if (!entry.setEntry(state.data, i, f.key, f.slot, value)) return;
@@ -626,7 +688,7 @@ function field(i, f, sub = false, manage = null) {
       input.setSelectionRange(next.length, next.length);
     }
   });
-  fieldRefs.push({ f, input, clear });
+  fieldRefs.push({ f, input, clear, wrap });
   return el;
 }
 
@@ -644,6 +706,7 @@ function refreshMonth(i) {
     const f = all.find((x) => x.key === ref.f.key && x.slot === ref.f.slot);
     if (!f) continue;
     ref.input.placeholder = f.auto !== null ? plain(f.auto) : f.required ? 'required' : '';
+    ref.wrap.classList.toggle('is-auto', f.auto !== null && f.cell.kind === 'auto');
     ref.clear.hidden = f.cell.kind !== 'typed';
   }
   const status = document.getElementById('month-status');
@@ -664,6 +727,19 @@ function refreshMonth(i) {
       ['True cost of living', r.trueCost], ['Given', r.given], ['Saved (after giving)', r.saved], ['Net worth', r.netWorth],
     ];
     res.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v === null ? '—' : money(v))]));
+  }
+  const done = document.getElementById('month-done');
+  if (done) {
+    const ml = monthYear(state.out.months[i].MonthStart);
+    const n = view.missing;
+    const isDone = !n && !!view.status?.startsWith('✓');
+    done.className = `card month-done${isDone ? ' is-done' : ''}`;
+    done.hidden = !n && !isDone; // nothing to say yet (e.g. before the opening date)
+    if (n) done.replaceChildren(h('p', {}, `⚠ Still to do: ${n} required ${n === 1 ? 'balance' : 'balances'} (see Balances above).`));
+    else if (changes() > 0) done.replaceChildren(
+      h('p', {}, `✓ ${ml} is in. Export the workbook to keep it in Excel.`),
+      h('button', { type: 'button', class: 'btn primary wide', id: 'month-export', disabled: !!state.busy, onclick: doExport }, 'Export now'));
+    else done.replaceChildren(h('p', {}, `✓ ${ml} is in, and the workbook is up to date.`));
   }
   updateChip();
 }
@@ -882,7 +958,8 @@ function goalForm() {
 
 function givingScreen() {
   const data = state.data;
-  const editing = state.gift !== null ? data.giving.find((g) => g.row === state.gift) : null;
+  // state.gift: null (form folded), 'new' (adding) or a row number (editing that donation).
+  const editing = state.gift !== null && state.gift !== 'new' ? data.giving.find((g) => g.row === state.gift) : null;
   const g = editing ?? { date: state.today, amount: null, recipient: null, paidFrom: null, household: null, note: null };
   const recipients = [...new Set(data.giving.map((x) => x.recipient).filter(Boolean))].sort();
   const payers = [...new Set([...data.accounts.map((a) => a.name), ...data.giving.map((x) => x.paidFrom)].filter(Boolean))].sort();
@@ -929,11 +1006,11 @@ function givingScreen() {
       h('span', { class: `amt ${t.balance > 0 ? 'tone-text-bad' : ''}` }, money(t.balance)))));
   const owed = h('section', { class: 'card', id: 'tithe-card' },
     h('h2', {}, 'Tithe this month', h('span', { class: `count ${m.balance > 0 ? 'tone-bad' : 'tone-good'}` }, m.balance > 0 ? 'owed' : '✓ settled')),
-    h('p', { class: 'big' }, whole(m.balance)),
+    h('p', { class: 'big' }, money(m.balance)),
     bar(m.owed > 0 ? m.given / m.owed : 1, 'good'),
-    h('p', { class: 'help' }, m.line),
+    h('p', { class: 'help' }, `This month: ${money(m.given)} given of ${money(m.owed)} owed`),
     byMonth,
-    v.tax ? h('dl', { class: 'results' }, h('dt', {}, 'Tax-deductible giving this year'), h('dd', {}, whole(v.tax.deductible))) : null);
+    v.tax ? h('dl', { class: 'results' }, h('dt', {}, 'Tax-deductible giving this year'), h('dd', {}, money(v.tax.deductible))) : null);
   const form = h('section', { class: 'card' },
     h('h2', {}, editing ? 'Edit donation' : 'Add a donation'),
     h('div', { class: 'form-grid' },
@@ -949,7 +1026,7 @@ function givingScreen() {
     error,
     h('div', { class: 'btn-row' },
       h('button', { type: 'button', class: 'btn primary', onclick: saveGift }, editing ? 'Save' : 'Add'),
-      editing ? h('button', { type: 'button', class: 'btn', onclick: () => { state.gift = null; render(); } }, 'Cancel') : null,
+      h('button', { type: 'button', class: 'btn', onclick: () => { state.gift = null; render(); } }, 'Cancel'),
       editing ? h('button', { type: 'button', class: 'btn danger', onclick: () => {
         if (!confirm('Delete this donation?')) return;
         entry.deleteGift(data, editing.row); state.gift = null; recalc(); save(); render();
@@ -973,7 +1050,9 @@ function givingScreen() {
           h('small', {}, [typeof x.date === 'number' ? dayFmt.format(new Date(`${serialToIso(x.date)}T12:00:00`)) : 'no date', x.paidFrom, x.household === 'No' ? 'family money' : null, String(x.deductible ?? '').toLowerCase() === 'yes' ? 'tax-deductible' : null].filter(Boolean).join(' · '))),
         h('span', { class: 'amt' }, typeof x.amount === 'number' ? money(x.amount) : 'no amount'))),
     ]));
-  return h('div', {}, editing ? null : owed, form, list);
+  // The form stays folded until it's wanted, so the balance and the log come first.
+  const addGift = h('button', { type: 'button', class: 'btn primary wide', id: 'add-gift', onclick: () => { state.gift = 'new'; render(); document.getElementById('g-amount')?.focus(); } }, '+ Add a donation');
+  return h('div', {}, editing ? null : owed, state.gift === null ? addGift : form, list);
 }
 
 // ----- Pages you reach by tapping what they're about: Workbook (the chip) and Health checks (the warning line) -----
@@ -1043,6 +1122,7 @@ function checksScreen() {
 // ----- The Workbook page: import and export, and the app itself -----
 
 function aboutScreen() {
+  const theme = getTheme();
   return h('section', { class: 'card' },
     h('h2', {}, 'This app'),
     h('dl', { class: 'facts' },
@@ -1050,9 +1130,17 @@ function aboutScreen() {
       h('dt', {}, 'Offline'), h('dd', {}, navigator.serviceWorker?.controller ? '✓ works without internet' : 'available after the next start'),
       h('dt', {}, 'Storage'), h('dd', {}, state.persisted ? '✓ kept safe on this phone' : 'on this phone; Android may clear it when space runs low')),
     !state.persisted && !state.installed ? h('p', { class: 'help' }, 'Install the app to your home screen; Android then keeps its data safe.') : null,
-    h('div', { class: 'btn-row' },
+    h('div', { class: 'setting-row' },
+      h('span', { class: 'setting-label', id: 'theme-label' }, 'Appearance'),
+      h('div', { class: 'segmented', id: 'theme-control', role: 'group', 'aria-labelledby': 'theme-label' },
+        THEME_OPTIONS.map(([val, label]) => h('button', {
+          type: 'button',
+          'aria-pressed': String(theme === val),
+          onclick: () => setTheme(val),
+        }, label)))),
+    state.waiting || state.installPrompt ? h('div', { class: 'btn-row' },
       state.waiting ? h('button', { type: 'button', class: 'btn primary', onclick: doUpdate }, 'Update') : null,
-      state.installPrompt ? h('button', { type: 'button', class: 'btn', onclick: doInstall }, 'Install app') : null));
+      state.installPrompt ? h('button', { type: 'button', class: 'btn', onclick: doInstall }, 'Install app') : null) : null);
 }
 
 function fileScreen() {
@@ -1070,7 +1158,8 @@ function fileScreen() {
       h('h2', {}, 'Your workbook'),
       facts,
       h('div', { class: 'btn-row' },
-        state.data ? h('button', { type: 'button', class: 'btn primary', onclick: doExport }, 'Export workbook') : null,
+        state.data ? h('button', { type: 'button', class: 'btn primary', disabled: state.busy !== null, onclick: doExport },
+          state.busy === 'export' ? 'Exporting…' : 'Export workbook') : null,
         importButton(state.data ? 'Import a newer workbook' : 'Import workbook', !state.data))),
     aboutScreen(),
     h('section', { class: 'card' },

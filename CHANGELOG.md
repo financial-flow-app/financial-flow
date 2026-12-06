@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+
+- **Appearance choice.** On the Workbook page under This app, pick **Phone setting** (the default), **Light** or **Dark**. The choice stays on the phone even if you remove the workbook.
+- **Giving puts the balance first.** Tithe this month and the log come first; the donation form opens from **+ Add a donation** and folds away again after you add one. Amounts on Giving show cents, so the balance and Tithe by month match to the penny.
+- **The end of a month.** Below This month, the month says what's still to do (the required balances missing), or that it's in, with **Export now** when the workbook hasn't been exported since.
+- **Less reading each month.** Once a month has been finished, the how-to text on Balances, Income and Investments folds behind **How to fill this**.
+- **Easier to tap and read.** Small controls (×, ⋯, ±, the Workbook chip, the Dashboard's Fill button, deposit rows and their Add buttons) have full 44 px tap areas; buttons and rows give a quick press and focus cue (respecting Reduce Motion). Automatic numbers are easier to read and carry an **AUTO** tag alongside the italics; muted labels have more contrast.
+- **Clearer feedback.** **Tithe by month** shows ▸ / ▾ again; failed imports, exports and storage errors show in red with ⚠ and a × to dismiss them; Import and Export show **Importing…** / **Exporting…** while working.
+
 ## 0.9.0
 
 - **Tithe by month, worked out by date.** Tithe is now kept by calendar month instead of by quarter. Each dated deposit adds its tithe on its own date; income with no date counts on the 1st of its month; each donation pays down what is owed when it is given, and on the same day pay counts first. When extra giving doesn't carry forward, anything given beyond what is owed is dropped at once.
