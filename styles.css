@@ -66,7 +66,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top {
   position: sticky; top: 0; z-index: 2;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 16px; background: var(--card); border-bottom: 1px solid var(--line);
+  padding: 2px 16px; background: var(--card); border-bottom: 1px solid var(--line);
 }
 .top h1 { font-size: 1.1rem; margin: 0; }
 .chip {
@@ -204,7 +204,7 @@ textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid v
 .results dt.sub-dt { padding-left: 12px; }
 
 /* Banners: update ready, export reminder */
-.banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--radius); margin: 12px 0; font-weight: 600; font-size: 0.95rem; }
+.banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 6px 12px; border-radius: var(--radius); margin: 0 0 8px; font-weight: 600; font-size: 0.95rem; }
 .banner .btn { flex: none; }
 
 /* The ± button on fields that can be negative */
@@ -225,26 +225,30 @@ textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid v
 .chip[aria-current="page"] { box-shadow: inset 0 0 0 2px var(--accent); }
 
 /* Dashboard: one screen */
-.dashboard .card { margin: 6px 0; padding: 10px 12px; }
-.dashboard .as-of { padding: 4px 6px 4px 12px; }
+main:has(.dashboard) { padding-top: 4px; }
+main:has(.dashboard) .banner { margin: 0 0 4px; padding: 4px 6px 4px 12px; }
+.dashboard .card { margin: 4px 0; padding: 7px 12px; }
+.dashboard > :first-child { margin-top: 0; }
+.dashboard .as-of { padding: 2px 4px 2px 12px; }
 .dashboard .as-of .btn { padding: 0 12px; }
-.check-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: var(--tap); text-align: left; border: 0; border-radius: 10px; padding: 6px 10px; margin: 6px 0; font-size: 0.85rem; line-height: 1.3; }
+.check-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: var(--tap); text-align: left; border: 0; border-radius: 10px; padding: 4px 10px; margin: 4px 0; font-size: 0.85rem; line-height: 1.2; }
 .more-count { white-space: nowrap; font-weight: 600; }
-.dashboard .tiles { gap: 6px; margin: 6px 0; }
-.dashboard .tile { padding: 7px 10px; gap: 0; }
+.dashboard .tiles { gap: 5px; margin: 4px 0; }
+.dashboard .tile { padding: 5px 10px; gap: 0; }
 button.tile { text-align: left; font: inherit; color: inherit; }
-.dashboard .tile-value { font-size: 1.2rem; }
-.dashboard .tile-line { font-size: 0.75rem; line-height: 1.3; }
+.dashboard .tile-label { line-height: 1.2; }
+.dashboard .tile-value { font-size: 1.2rem; line-height: 1.2; }
+.dashboard .tile-line { font-size: 0.75rem; line-height: 1.2; }
 .go { color: var(--muted); font-weight: 600; }
-.line-card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; }
+.line-card { display: flex; flex-direction: column; justify-content: center; width: 100%; min-height: var(--tap); text-align: left; font: inherit; color: inherit; }
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .line-title { font-weight: 700; }
 .row-value { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row-sub { font-size: 0.85rem; color: var(--muted); font-weight: 600; text-align: right; }
-.line-sub { display: block; font-size: 0.8rem; line-height: 1.3; color: var(--muted); }
-.line-card .bar, .goal .bar { height: 6px; margin: 4px 0; }
-.results.compact { gap: 2px 12px; font-size: 0.9rem; }
-.dashboard #accounts h2 { margin-bottom: 2px; }
+.line-sub { display: block; font-size: 0.8rem; line-height: 1.2; color: var(--muted); }
+.line-card .bar, .goal .bar { height: 5px; margin: 3px 0; }
+.results.compact { gap: 1px 12px; font-size: 0.9rem; line-height: 1.25; }
+.dashboard #accounts h2 { font-size: 0.95rem; line-height: 1.25; margin-bottom: 2px; }
 .results.compact dt .hint { display: inline; margin-left: 6px; font-size: 0.75rem; color: var(--muted); }
 .goal-detail p.help { margin: 0; font-size: 0.8rem; }
 

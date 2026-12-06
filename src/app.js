@@ -407,7 +407,7 @@ function monthScreen(i) {
   }
   const hasLog = !!state.data.hasIncomeLog;
   const incomeHelp = !view.income.length ? 'No income sources yet.'
-    : `Income goes in the month of the statement it appears on. Grey = automatic: ${hasLog ? 'the usual pay from Settings plus the deposits listed' : 'the usual pay from Settings'}. Type to change it.`;
+    : `Income goes in the month of the statement it appears on. Italic numbers marked AUTO are automatic: ${hasLog ? 'the usual pay from Settings plus the deposits listed' : 'the usual pay from Settings'}. Type to change it.`;
   // FFOS 4.0/4.1 has no Income log: dated deposits need the workbook updated first.
   const logNote = !hasLog && view.income.some((f) => /tithe-able/.test(f.hint ?? ''))
     ? h('p', { class: 'help', id: 'log-note' }, 'To add dated deposits, update the workbook to FFOS 4.2.') : null;

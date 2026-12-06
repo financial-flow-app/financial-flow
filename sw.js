@@ -4,7 +4,7 @@
 //   user taps "Update" (the page sends {type: 'skipWaiting'}), so code never changes silently.
 
 const VERSION = '0.9.1'; // same as src/version.js
-const BUILD = '530836ddd753'; // fingerprint of FILES, written by scripts/stamp.mjs
+const BUILD = '3c1d91357b0c'; // fingerprint of FILES, written by scripts/stamp.mjs
 const CACHE = `financial-flow-${VERSION}-${BUILD}`;
 const FILES = [
   './',
