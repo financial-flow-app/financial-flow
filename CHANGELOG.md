@@ -1,10 +1,13 @@
 # Changelog
 
-## 0.9.1
+## 0.10.0
 
-- **Appearance choice.** On the Workbook page under This app, pick **Phone setting** (the default), **Light** or **Dark**. Your choice stays on the phone even if you remove the workbook.
-- **Easier to tap and read.** Small controls (`×`, `⋯`, `±`, the Workbook chip, the Dashboard's Fill button, deposit rows and their Add buttons) now have full 44 px tap areas, buttons and rows give a quick press and focus cue (respecting Reduce Motion), and automatic numbers and muted labels are darker in light mode and brighter in dark mode with an `AUTO` tag alongside italics.
-- **Clearer feedback.** **Tithe by month** on Giving shows `▸` / `▾` again, failed imports, exports and phone-storage errors show in red with `⚠` and a `×` button to dismiss them, and Import/Export buttons show **Importing…** / **Exporting…** while working.
+- **Appearance choice.** On the Workbook page under This app, pick **Phone setting** (the default), **Light** or **Dark**. The choice stays on the phone even if you remove the workbook.
+- **Giving puts the balance first.** Tithe this month and the log come first; the donation form opens from **+ Add a donation** and folds away again after you add one. Amounts on Giving show cents, so the balance and Tithe by month match to the penny.
+- **The end of a month.** Below This month, the month says what's still to do (the required balances missing), or that it's in, with **Export now** when the workbook hasn't been exported since.
+- **Less reading each month.** Once a month has been finished, the how-to text on Balances, Income and Investments folds behind **How to fill this**.
+- **Easier to tap and read.** Small controls (×, ⋯, ±, the Workbook chip, the Dashboard's Fill button, deposit rows and their Add buttons) have full 44 px tap areas; buttons and rows give a quick press and focus cue (respecting Reduce Motion). Automatic numbers are easier to read and carry an **AUTO** tag alongside the italics; muted labels have more contrast.
+- **Clearer feedback.** **Tithe by month** shows ▸ / ▾ again; failed imports, exports and storage errors show in red with ⚠ and a × to dismiss them; Import and Export show **Importing…** / **Exporting…** while working.
 
 ## 0.9.0
 

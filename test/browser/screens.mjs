@@ -218,6 +218,10 @@ step(`imports a synthetic workbook ("${SCENARIO}") and opens the month to fill`,
   await soon('the Month screen opens on October 2026 (past, incomplete)', monthShown, 'October 2026 ⚠');
   assert.equal(await text('#month-status'), '⚠ Needs balances');
   assert.equal(await text('#missing-count'), '2 required missing');
+  assert.equal(await text('#month-done'), '⚠ Still to do: 2 required balances (see Balances above).');
+  // September is finished, so the how-to text is folded behind "How to fill this".
+  assert.equal(await page.isVisible('.how-to summary'), true, 'the how-to text is folded once a month is done');
+  assert.equal(await page.evaluate(() => document.querySelector('.how-to').open), false);
   assert.equal(await chip(), UP_TO_DATE, 'nothing is waiting to be exported right after an import');
   await fitsPhone('the Month screen');
 });
@@ -313,6 +317,8 @@ step('Ledger, October: a required balance changes the status, and × clears it',
   await soon('with both required balances, the month is done', () => text('#month-status'), '✓ Done');
   assert.equal(await text('#missing-count'), '✓ all required in');
   assert.equal(await monthShown(), 'October 2026 ✓');
+  await soon('the end of the month says it is in and offers the export', () => text('#month-done'),
+    '✓ October 2026 is in. Export the workbook to keep it in Excel.Export now');
   await page.click('.input-wrap:has(#f-balances-2) .clear');
   await soon('× empties Card A', () => value('#f-balances-2'), '');
   await soon('without Card A the month needs balances again', () => text('#month-status'), '⚠ Needs balances');
@@ -343,6 +349,8 @@ step('Ledger, October: ± on "Moved into" puts in a minus sign, and flips a numb
 
 step('Giving: a tax-deductible donation is added and listed', async () => {
   await tab('giving');
+  assert.equal(await page.isVisible('#g-amount'), false, 'the donation form is folded until it is wanted');
+  await page.click('#add-gift');
   await soon('the form starts on today\'s date', () => value('#g-date'), '2026-11-10');
   await page.fill('#g-amount', GIFT.amount);
   await page.fill('#g-recipient', GIFT.recipient);
@@ -352,10 +360,11 @@ step('Giving: a tax-deductible donation is added and listed', async () => {
     { who: GIFT.recipient, details: 'Nov 10, 2026 · tax-deductible', amount: '$123.45' });
   assert.equal((await gifts()).length, before.giving.length + 1);
   assert.equal(await text('main .gift-month'), 'November 2026$123.45');
-  assert.equal(await value('#g-amount'), '', 'the form is empty again for the next donation');
+  assert.equal(await page.isVisible('#g-amount'), false, 'the form folds again after adding');
+  assert.equal(await page.isVisible('#add-gift'), true, 'ready for the next donation');
   assert.equal(await chip(), '3 not exported');
   await fitsPhone('the Giving screen');
-  await soon('Giving counts it as tax-deductible giving', () => fact('Tax-deductible giving this year'), '$123');
+  await soon('Giving counts it as tax-deductible giving', () => fact('Tax-deductible giving this year'), '$123.45');
 });
 
 step('reload: the entries stay on the phone (IndexedDB), still waiting to be exported', async () => {

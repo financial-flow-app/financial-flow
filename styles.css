@@ -266,7 +266,7 @@ button.tile { text-align: left; font: inherit; color: inherit; }
 /* Adding, renaming and closing accounts, investments and income sources */
 .field-name { display: flex; align-items: flex-start; gap: 2px; min-width: 0; }
 .field-name label { flex: 1; min-width: 0; }
-.manage { flex: none; border: 0; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; min-width: var(--tap); min-height: var(--tap); margin: -8px 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.manage { flex: none; border: 0; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; min-width: var(--tap); min-height: var(--tap); margin: -8px -10px -8px 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
 .manage-panel { grid-column: 1 / -1; padding: 6px 0 2px; }
 .manage-panel .btn-row { margin-top: 4px; }
 .manage-panel .rename input { width: 100%; min-height: var(--tap); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; background: var(--bg); }
@@ -277,7 +277,7 @@ button.tile { text-align: left; font: inherit; color: inherit; }
 .setup-full { margin: 8px 0 0; }
 
 /* Dated deposits under an income source (FFOS 4.2) */
-.deposits { grid-column: 1 / -1; padding: 0 0 8px 14px; }
+.deposits { grid-column: 1 / -1; padding: 0 0 8px; }
 .deposits p.help { margin: 4px 0; }
 .deposit { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; min-height: var(--tap); padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: 4px 0; font-size: 0.9rem; }
 .deposit small { display: block; color: var(--muted); }
@@ -300,7 +300,7 @@ button.tile { text-align: left; font: inherit; color: inherit; }
 .setting-label { color: var(--muted); font-size: 0.9rem; }
 .segmented { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .segmented button { flex: 1 1 auto; min-width: var(--tap); min-height: var(--tap); padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 0.9rem; font-weight: 600; }
-.segmented button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.segmented button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* Press and focus feedback */
 :is(button, select, input, textarea, summary):focus-visible,
@@ -320,3 +320,14 @@ button:not(:disabled):active, .file-label:not(:has(input:disabled)):active, #tit
   button:not(:disabled), .file-label:not(:has(input:disabled)), #tithe-months summary { transition: none; }
   button:not(:disabled):active, .file-label:not(:has(input:disabled)):active, #tithe-months summary:active { transform: none; }
 }
+
+/* 0.10: folded how-to text, the Add-a-donation button, and the end of a month */
+.btn.wide { width: 100%; margin: 4px 0 12px; }
+.how-to { margin: 0 0 6px; }
+.how-to summary { min-height: var(--tap); display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 0.875rem; font-weight: 600; cursor: pointer; list-style: none; border-radius: 8px; }
+.how-to summary::-webkit-details-marker { display: none; }
+.how-to summary::before { content: "▸"; font-size: 0.9em; }
+.how-to[open] summary::before { content: "▾"; }
+.month-done p { margin: 0; font-weight: 600; color: var(--bad); }
+.month-done.is-done p { color: var(--good); }
+.month-done .btn.wide { margin: 10px 0 0; }

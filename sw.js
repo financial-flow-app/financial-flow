@@ -3,8 +3,8 @@
 // - A new version installs in the background and then WAITS. It takes over only when the
 //   user taps "Update" (the page sends {type: 'skipWaiting'}), so code never changes silently.
 
-const VERSION = '0.9.1'; // same as src/version.js
-const BUILD = '3c1d91357b0c'; // fingerprint of FILES, written by scripts/stamp.mjs
+const VERSION = '0.10.0'; // same as src/version.js
+const BUILD = 'ae149a952fef'; // fingerprint of FILES, written by scripts/stamp.mjs
 const CACHE = `financial-flow-${VERSION}-${BUILD}`;
 const FILES = [
   './',

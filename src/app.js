@@ -400,7 +400,7 @@ function monthScreen(i) {
   if (view.phase === 'pre') {
     sections.push(h('section', { class: 'card' }, h('p', { class: 'help' }, 'Before the opening date, balances aren\'t used. Income and giving still count toward tithe.')));
   } else {
-    sections.push(card('Balances', 'Each month holds the statements that cover most of it: a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month. Type each statement\'s own ending balance (cards: the statement\'s new balance).',
+    sections.push(card('Balances', howTo('Each month holds the statements that cover most of it: a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month. Type each statement\'s own ending balance (cards: the statement\'s new balance).'),
       [view.accounts.map((f) => field(i, f, false, manage('accounts', f, { retired: f.retired }))),
         addForm(i, 'accounts')],
       h('span', { class: 'count', id: 'missing-count' })));
@@ -411,11 +411,11 @@ function monthScreen(i) {
   // FFOS 4.0/4.1 has no Income log: dated deposits need the workbook updated first.
   const logNote = !hasLog && view.income.some((f) => /tithe-able/.test(f.hint ?? ''))
     ? h('p', { class: 'help', id: 'log-note' }, 'To add dated deposits, update the workbook to FFOS 4.2.') : null;
-  sections.push(card('Income', incomeHelp,
+  sections.push(card('Income', view.income.length ? howTo(incomeHelp) : incomeHelp,
     [logNote, view.income.map((f) => [field(i, f, false, manage('sources', f, { ended: f.ended, closeDay: f.closeDay })), depositsBlock(i, f)]), addForm(i, 'sources')]));
   sections.push(card('Costs', null, [field(i, view.family), field(i, view.oneTime)]));
   if (view.phase !== 'pre') {
-    sections.push(card('Investments', view.investments.length ? 'Each statement\'s ending value, and money moved in (+) or out (−) in the month of the statement it appears on.' : 'No investment accounts yet.',
+    sections.push(card('Investments', view.investments.length ? howTo('Each statement\'s ending value, and money moved in (+) or out (−) in the month of the statement it appears on.') : 'No investment accounts yet.',
       [view.investments.flatMap((f) => [field(i, f, false, manage('investments', f, { retired: f.retired })), field(i, f.deposit, true)]),
         addForm(i, 'investments')]));
   }
@@ -423,6 +423,8 @@ function monthScreen(i) {
     h('h2', {}, h('label', { for: 'note' }, 'Note')),
     h('textarea', { id: 'note', maxlength: 500, onchange: (e) => { entry.setNote(state.data, i, e.target.value); afterChange(i); } }, view.note ?? '')));
   sections.push(h('section', { class: 'card' }, h('h2', {}, 'This month'), h('dl', { class: 'results', id: 'results' })));
+  // The end of the month: what's left, or that it's in and how to keep it (filled by refreshMonth).
+  sections.push(h('section', { class: 'card month-done', id: 'month-done', 'aria-live': 'polite' }));
 
   const frag = h('div', {}, sections);
   queueMicrotask(() => refreshMonth(i));
@@ -435,7 +437,14 @@ function monthLabel(r) {
 }
 
 function card(title, help, fields, extra = null) {
-  return h('section', { class: 'card' }, h('h2', {}, title, extra), help ? h('p', { class: 'help' }, help) : null, fields);
+  const helpEl = !help ? null : typeof help === 'string' ? h('p', { class: 'help' }, help) : help;
+  return h('section', { class: 'card' }, h('h2', {}, title, extra), helpEl, fields);
+}
+
+/** How-to text for a month's cards: shown in full until the first month is finished, then folded. */
+function howTo(text) {
+  if (!state.out.metrics['Latest done row (0 = none)']) return h('p', { class: 'help' }, text);
+  return h('details', { class: 'how-to' }, h('summary', {}, 'How to fill this'), h('p', { class: 'help' }, text));
 }
 
 const SETUP_WORDS = {
@@ -719,6 +728,19 @@ function refreshMonth(i) {
     ];
     res.replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v === null ? '—' : money(v))]));
   }
+  const done = document.getElementById('month-done');
+  if (done) {
+    const ml = monthYear(state.out.months[i].MonthStart);
+    const n = view.missing;
+    const isDone = !n && !!view.status?.startsWith('✓');
+    done.className = `card month-done${isDone ? ' is-done' : ''}`;
+    done.hidden = !n && !isDone; // nothing to say yet (e.g. before the opening date)
+    if (n) done.replaceChildren(h('p', {}, `⚠ Still to do: ${n} required ${n === 1 ? 'balance' : 'balances'} (see Balances above).`));
+    else if (changes() > 0) done.replaceChildren(
+      h('p', {}, `✓ ${ml} is in. Export the workbook to keep it in Excel.`),
+      h('button', { type: 'button', class: 'btn primary wide', id: 'month-export', disabled: !!state.busy, onclick: doExport }, 'Export now'));
+    else done.replaceChildren(h('p', {}, `✓ ${ml} is in, and the workbook is up to date.`));
+  }
   updateChip();
 }
 
@@ -936,7 +958,8 @@ function goalForm() {
 
 function givingScreen() {
   const data = state.data;
-  const editing = state.gift !== null ? data.giving.find((g) => g.row === state.gift) : null;
+  // state.gift: null (form folded), 'new' (adding) or a row number (editing that donation).
+  const editing = state.gift !== null && state.gift !== 'new' ? data.giving.find((g) => g.row === state.gift) : null;
   const g = editing ?? { date: state.today, amount: null, recipient: null, paidFrom: null, household: null, note: null };
   const recipients = [...new Set(data.giving.map((x) => x.recipient).filter(Boolean))].sort();
   const payers = [...new Set([...data.accounts.map((a) => a.name), ...data.giving.map((x) => x.paidFrom)].filter(Boolean))].sort();
@@ -983,11 +1006,11 @@ function givingScreen() {
       h('span', { class: `amt ${t.balance > 0 ? 'tone-text-bad' : ''}` }, money(t.balance)))));
   const owed = h('section', { class: 'card', id: 'tithe-card' },
     h('h2', {}, 'Tithe this month', h('span', { class: `count ${m.balance > 0 ? 'tone-bad' : 'tone-good'}` }, m.balance > 0 ? 'owed' : '✓ settled')),
-    h('p', { class: 'big' }, whole(m.balance)),
+    h('p', { class: 'big' }, money(m.balance)),
     bar(m.owed > 0 ? m.given / m.owed : 1, 'good'),
-    h('p', { class: 'help' }, m.line),
+    h('p', { class: 'help' }, `This month: ${money(m.given)} given of ${money(m.owed)} owed`),
     byMonth,
-    v.tax ? h('dl', { class: 'results' }, h('dt', {}, 'Tax-deductible giving this year'), h('dd', {}, whole(v.tax.deductible))) : null);
+    v.tax ? h('dl', { class: 'results' }, h('dt', {}, 'Tax-deductible giving this year'), h('dd', {}, money(v.tax.deductible))) : null);
   const form = h('section', { class: 'card' },
     h('h2', {}, editing ? 'Edit donation' : 'Add a donation'),
     h('div', { class: 'form-grid' },
@@ -1003,7 +1026,7 @@ function givingScreen() {
     error,
     h('div', { class: 'btn-row' },
       h('button', { type: 'button', class: 'btn primary', onclick: saveGift }, editing ? 'Save' : 'Add'),
-      editing ? h('button', { type: 'button', class: 'btn', onclick: () => { state.gift = null; render(); } }, 'Cancel') : null,
+      h('button', { type: 'button', class: 'btn', onclick: () => { state.gift = null; render(); } }, 'Cancel'),
       editing ? h('button', { type: 'button', class: 'btn danger', onclick: () => {
         if (!confirm('Delete this donation?')) return;
         entry.deleteGift(data, editing.row); state.gift = null; recalc(); save(); render();
@@ -1027,7 +1050,9 @@ function givingScreen() {
           h('small', {}, [typeof x.date === 'number' ? dayFmt.format(new Date(`${serialToIso(x.date)}T12:00:00`)) : 'no date', x.paidFrom, x.household === 'No' ? 'family money' : null, String(x.deductible ?? '').toLowerCase() === 'yes' ? 'tax-deductible' : null].filter(Boolean).join(' · '))),
         h('span', { class: 'amt' }, typeof x.amount === 'number' ? money(x.amount) : 'no amount'))),
     ]));
-  return h('div', {}, editing ? null : owed, form, list);
+  // The form stays folded until it's wanted, so the balance and the log come first.
+  const addGift = h('button', { type: 'button', class: 'btn primary wide', id: 'add-gift', onclick: () => { state.gift = 'new'; render(); document.getElementById('g-amount')?.focus(); } }, '+ Add a donation');
+  return h('div', {}, editing ? null : owed, state.gift === null ? addGift : form, list);
 }
 
 // ----- Pages you reach by tapping what they're about: Workbook (the chip) and Health checks (the warning line) -----
