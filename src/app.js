@@ -23,11 +23,30 @@ const plain = (v) =>
 const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const when = (ms) => (ms ? dayFmt.format(new Date(ms)) : 'never');
 
+const THEME_KEY = 'financial-flow-theme';
+const THEME_OPTIONS = [['system', 'Phone setting'], ['light', 'Light'], ['dark', 'Dark']];
+function getTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'system';
+  } catch {
+    return 'system';
+  }
+}
+function setTheme(val) {
+  try {
+    if (val === 'light' || val === 'dark') localStorage.setItem(THEME_KEY, val);
+    else localStorage.removeItem(THEME_KEY);
+  } catch {}
+  dispatchEvent(new Event('ff-theme'));
+  render();
+}
+
 const state = {
   original: null, base: null, data: null, fileName: null, importedAt: null, lastExport: null,
   exported: null, exportedAt: null, // what this phone last exported, for the older-copy check
   out: null, today: todaySerial(), tab: 'dashboard' /* dashboard, ledger, giving or goals */, gift: null, goal: null /* null, 'new' or a slot */, entry: null /* the month open in the Ledger, or null for its list */,
-  page: null /* 'workbook' or 'checks', open over the current tab */, persisted: false, message: null,
+  page: null /* 'workbook' or 'checks', open over the current tab */, persisted: false, message: null, busy: null,
   // App updates and install (see setupServiceWorker)
   waiting: null, waitingVersion: null, updating: false, installPrompt: null,
   installed: matchMedia('(display-mode: standalone)').matches,
@@ -72,7 +91,7 @@ function flush() {
   if (state.data) return store.setMany({ data: state.data }).catch(showStorageError);
 }
 function showStorageError(e) {
-  state.message = `Couldn't save on this phone (${e?.message || e}). Export soon so nothing is lost.`;
+  state.message = { tone: 'bad', text: `Couldn't save on this phone (${e?.message || e}). Export soon so nothing is lost.` };
   render();
 }
 addEventListener('pagehide', flush);
@@ -86,7 +105,7 @@ async function load() {
     const values = await Promise.all(keys.map(store.get));
     keys.forEach((k, i) => (state[k] = values[i] ?? null));
   } catch (e) {
-    state.message = `This browser won't let the app store data (${e?.message || e}).`;
+    state.message = { tone: 'bad', text: `This browser won't let the app store data (${e?.message || e}). Allow site data or leave private browsing, then reload.` };
   }
   if (state.data) recalc();
   state.persisted = await store.persisted();
@@ -156,67 +175,89 @@ async function doInstall() {
 // ---------- import / export ----------
 
 async function doImport(file) {
-  if (!file) return;
+  if (!file || state.busy) return;
   const n = changes();
   if (n > 0 && !confirm(`You have ${n} ${n === 1 ? 'entry' : 'entries'} that ${n === 1 ? "isn't" : "aren't"} exported yet. Importing replaces them. Import anyway?`)) return;
-  let data;
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  state.busy = 'import';
+  render();
   try {
-    data = await importWorkbook(bytes);
-  } catch (e) {
-    state.message = e instanceof WorkbookError ? e.message : `Couldn't read that file (${e?.message || e}).`;
-    return render();
+    let bytes, data;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      data = await importWorkbook(bytes);
+    } catch (e) {
+      state.message = {
+        tone: 'bad',
+        text: e instanceof WorkbookError ? e.message : `Couldn't read that file (${e?.message || e}). Check that it is an undamaged .xlsx file and try again.`,
+      };
+      return;
+    }
+    // Is this an older copy than what the phone last sent? (cross-checks the stamp inside the file)
+    const older = entry.olderCopyCheck({ exported: state.exported, exportedAt: state.exportedAt }, data);
+    if (older.warn) {
+      const from = older.stamp ? `comes from the export of ${stampText(older.stamp)}` : "wasn't exported by this phone";
+      const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null, older.deposits ? 'Deposits' : null].filter(Boolean).join('; ');
+      if (!confirm(`This file (${file.name}) ${from}, but this phone last exported on ${stampText(state.exportedAt)}. ` +
+        `It differs from that export in ${older.missing} ${older.missing === 1 ? 'entry' : 'entries'}${where ? ` (${where})` : ''}. ` +
+        'It may be an older copy. Import anyway?')) return;
+    }
+    Object.assign(state, {
+      original: bytes, base: data, data: structuredClone(data), fileName: file.name, importedAt: Date.now(), message: null,
+    });
+    let saved = true;
+    await store.setMany({ original: state.original, base: state.base, data: state.data, fileName: state.fileName, importedAt: state.importedAt })
+      .catch((e) => { saved = false; showStorageError(e); });
+    const storageMsg = saved ? null : state.message;
+    state.persisted = await store.persist();
+    recalc();
+    state.busy = null;
+    navigate({ tab: 'ledger', entry: entry.nextMonthToFill(state.out, state.today) });
+    if (storageMsg) { state.message = storageMsg; render(); }
+  } finally {
+    if (state.busy) { state.busy = null; render(); }
   }
-  // Is this an older copy than what the phone last sent? (cross-checks the stamp inside the file)
-  const older = entry.olderCopyCheck({ exported: state.exported, exportedAt: state.exportedAt }, data);
-  if (older.warn) {
-    const from = older.stamp ? `comes from the export of ${stampText(older.stamp)}` : "wasn't exported by this phone";
-    const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null, older.deposits ? 'Deposits' : null].filter(Boolean).join('; ');
-    if (!confirm(`This file (${file.name}) ${from}, but this phone last exported on ${stampText(state.exportedAt)}. ` +
-      `It differs from that export in ${older.missing} ${older.missing === 1 ? 'entry' : 'entries'}${where ? ` (${where})` : ''}. ` +
-      'It may be an older copy. Import anyway?')) return;
-  }
-  Object.assign(state, {
-    original: bytes, base: data, data: structuredClone(data), fileName: file.name, importedAt: Date.now(), message: null,
-  });
-  await store.setMany({ original: state.original, base: state.base, data: state.data, fileName: state.fileName, importedAt: state.importedAt })
-    .catch(showStorageError);
-  state.persisted = await store.persist();
-  recalc();
-  navigate({ tab: 'ledger', entry: entry.nextMonthToFill(state.out, state.today) });
 }
 
 async function doExport() {
-  await flush();
-  const wb = await openWorkbook(state.original);
-  const now = new Date();
-  const stamp = now.toISOString();
-  const bytes = await exportWorkbook(wb, entry.workbookEdits(state.base, state.data), { stamp });
-  const file = new File([bytes], entry.exportFileName(state.fileName, now), { type: XLSX_TYPE });
-  let sent = false;
-  if (navigator.canShare?.({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: file.name });
-      sent = true;
-    } catch (e) {
-      if (e?.name === 'AbortError') return; // the user closed the share sheet
-    }
-  }
-  if (!sent) {
-    const url = URL.createObjectURL(file);
-    h('a', { href: url, download: file.name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
-  const exportedData = structuredClone({ ...state.data, exportStamp: stamp });
-  Object.assign(state, {
-    original: bytes, base: exportedData, data: structuredClone(exportedData), exported: structuredClone(exportedData), exportedAt: stamp,
-    fileName: file.name, lastExport: now.getTime(), message: `Exported ${file.name}.`,
-  });
-  await store.setMany({
-    original: state.original, base: state.base, data: state.data, exported: state.exported,
-    exportedAt: state.exportedAt, fileName: state.fileName, lastExport: state.lastExport,
-  }).catch(showStorageError);
+  if (state.busy || !state.data) return;
+  state.busy = 'export';
   render();
+  try {
+    await flush();
+    const wb = await openWorkbook(state.original);
+    const now = new Date();
+    const stamp = now.toISOString();
+    const bytes = await exportWorkbook(wb, entry.workbookEdits(state.base, state.data), { stamp });
+    const file = new File([bytes], entry.exportFileName(state.fileName, now), { type: XLSX_TYPE });
+    let sent = false;
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: file.name });
+        sent = true;
+      } catch (e) {
+        if (e?.name === 'AbortError') return; // the user closed the share sheet
+      }
+    }
+    if (!sent) {
+      const url = URL.createObjectURL(file);
+      h('a', { href: url, download: file.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    const exportedData = structuredClone({ ...state.data, exportStamp: stamp });
+    Object.assign(state, {
+      original: bytes, base: exportedData, data: structuredClone(exportedData), exported: structuredClone(exportedData), exportedAt: stamp,
+      fileName: file.name, lastExport: now.getTime(), message: { tone: 'info', text: `Exported ${file.name}.` },
+    });
+    await store.setMany({
+      original: state.original, base: state.base, data: state.data, exported: state.exported,
+      exportedAt: state.exportedAt, fileName: state.fileName, lastExport: state.lastExport,
+    }).catch(showStorageError);
+  } catch (e) {
+    state.message = { tone: 'bad', text: `Couldn't export the workbook (${e?.message || e}). Try again.` };
+  } finally {
+    state.busy = null;
+    render();
+  }
 }
 
 /** "Oct 17, 2026, 2:32 PM" from an ISO time. */
@@ -252,7 +293,17 @@ function render() {
       h('span', {}, state.waitingVersion ? `Version ${state.waitingVersion} is ready.` : 'A new version is ready.'),
       h('button', { type: 'button', class: 'btn primary', onclick: doUpdate }, 'Update')));
   }
-  if (state.message) banners.push(h('p', { class: 'status tone-info', role: 'status' }, state.message));
+  if (state.message) {
+    const msg = typeof state.message === 'string' ? { tone: 'info', text: state.message } : state.message;
+    if (msg.tone === 'bad') {
+      const text = msg.text.startsWith('⚠') ? msg.text : `⚠ ${msg.text}`;
+      banners.push(h('div', { class: 'status tone-bad status-alert', role: 'alert' },
+        h('span', {}, text),
+        h('button', { type: 'button', class: 'status-close', 'aria-label': 'Close message', title: 'Close', onclick: () => { state.message = null; render(); } }, '×')));
+    } else {
+      banners.push(h('p', { class: 'status tone-info', role: 'status' }, msg.text));
+    }
+  }
   main.replaceChildren(...banners, screen);
   updateChip();
 }
@@ -272,8 +323,9 @@ function updateChip() {
 }
 
 function importButton(label, primary = false) {
-  return h('label', { class: `btn file-label${primary ? ' primary' : ''}` }, label,
-    h('input', { type: 'file', accept: `.xlsx,${XLSX_TYPE}`, onchange: (e) => doImport(e.target.files[0]) }));
+  const busy = state.busy === 'import';
+  return h('label', { class: `btn file-label${primary ? ' primary' : ''}` }, busy ? 'Importing…' : label,
+    h('input', { type: 'file', accept: `.xlsx,${XLSX_TYPE}`, disabled: state.busy !== null, onchange: (e) => doImport(e.target.files[0]) }));
 }
 
 function noDataScreen() {
@@ -589,11 +641,12 @@ function field(i, f, sub = false, manage = null) {
   const panel = manage ? managePanel(manage) : null;
   const more = manage ? h('button', { type: 'button', class: 'manage', 'aria-label': `More for ${f.label}`, title: 'Rename or close',
     onclick: () => { panel.hidden = !panel.hidden; } }, '⋯') : null;
+  const wrap = h('div', { class: `input-wrap${sign ? ' has-sign' : ''}` }, sign, input, isFormula ? null : clear);
   const el = h('div', { class: `field${sub ? ' sub' : ''}` },
     h('div', { class: 'field-name' },
       h('label', { for: id }, f.label, f.required ? h('span', { class: 'req' }, 'required') : null, hint ? h('span', { class: 'hint' }, hint) : null),
       more),
-    h('div', { class: `input-wrap${sign ? ' has-sign' : ''}` }, sign, input, isFormula ? null : clear),
+    wrap,
     error, panel);
   const commit = (value) => {
     if (!entry.setEntry(state.data, i, f.key, f.slot, value)) return;
@@ -626,7 +679,7 @@ function field(i, f, sub = false, manage = null) {
       input.setSelectionRange(next.length, next.length);
     }
   });
-  fieldRefs.push({ f, input, clear });
+  fieldRefs.push({ f, input, clear, wrap });
   return el;
 }
 
@@ -644,6 +697,7 @@ function refreshMonth(i) {
     const f = all.find((x) => x.key === ref.f.key && x.slot === ref.f.slot);
     if (!f) continue;
     ref.input.placeholder = f.auto !== null ? plain(f.auto) : f.required ? 'required' : '';
+    ref.wrap.classList.toggle('is-auto', f.auto !== null && f.cell.kind === 'auto');
     ref.clear.hidden = f.cell.kind !== 'typed';
   }
   const status = document.getElementById('month-status');
@@ -1043,6 +1097,7 @@ function checksScreen() {
 // ----- The Workbook page: import and export, and the app itself -----
 
 function aboutScreen() {
+  const theme = getTheme();
   return h('section', { class: 'card' },
     h('h2', {}, 'This app'),
     h('dl', { class: 'facts' },
@@ -1050,9 +1105,17 @@ function aboutScreen() {
       h('dt', {}, 'Offline'), h('dd', {}, navigator.serviceWorker?.controller ? '✓ works without internet' : 'available after the next start'),
       h('dt', {}, 'Storage'), h('dd', {}, state.persisted ? '✓ kept safe on this phone' : 'on this phone; Android may clear it when space runs low')),
     !state.persisted && !state.installed ? h('p', { class: 'help' }, 'Install the app to your home screen; Android then keeps its data safe.') : null,
-    h('div', { class: 'btn-row' },
+    h('div', { class: 'setting-row' },
+      h('span', { class: 'setting-label', id: 'theme-label' }, 'Appearance'),
+      h('div', { class: 'segmented', id: 'theme-control', role: 'group', 'aria-labelledby': 'theme-label' },
+        THEME_OPTIONS.map(([val, label]) => h('button', {
+          type: 'button',
+          'aria-pressed': String(theme === val),
+          onclick: () => setTheme(val),
+        }, label)))),
+    state.waiting || state.installPrompt ? h('div', { class: 'btn-row' },
       state.waiting ? h('button', { type: 'button', class: 'btn primary', onclick: doUpdate }, 'Update') : null,
-      state.installPrompt ? h('button', { type: 'button', class: 'btn', onclick: doInstall }, 'Install app') : null));
+      state.installPrompt ? h('button', { type: 'button', class: 'btn', onclick: doInstall }, 'Install app') : null) : null);
 }
 
 function fileScreen() {
@@ -1070,7 +1133,8 @@ function fileScreen() {
       h('h2', {}, 'Your workbook'),
       facts,
       h('div', { class: 'btn-row' },
-        state.data ? h('button', { type: 'button', class: 'btn primary', onclick: doExport }, 'Export workbook') : null,
+        state.data ? h('button', { type: 'button', class: 'btn primary', disabled: state.busy !== null, onclick: doExport },
+          state.busy === 'export' ? 'Exporting…' : 'Export workbook') : null,
         importButton(state.data ? 'Import a newer workbook' : 'Import workbook', !state.data))),
     aboutScreen(),
     h('section', { class: 'card' },

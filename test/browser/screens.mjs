@@ -176,6 +176,20 @@ async function fitsPhone(screen) {
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.ok(width <= PHONE.viewport.width, `${screen} is ${width}px wide, so the phone would scroll sideways`);
 }
+async function tapTargets(screen) {
+  const small = await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('button, summary, .file-label, a[href]')) {
+      if (el.closest('[hidden]') || el.getClientRects().length === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 43.9 || r.height < 43.9) {
+        out.push({ tag: el.tagName.toLowerCase(), cls: el.className, text: el.textContent.trim().slice(0, 30), w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 });
+      }
+    }
+    return out;
+  });
+  assert.deepEqual(small, [], `${screen}: tap targets smaller than 44px`);
+}
 const whole = (v) => (typeof v === 'number' && Number.isFinite(v) ? dollars(v) : '—');
 
 // ---------- the steps ----------
@@ -196,6 +210,7 @@ step('opens with no errors, and the browser enforces the page\'s security policy
   }));
   assert.equal(refused, 'connect-src', 'a connection from the page should be refused by connect-src');
   await fitsPhone('the start screen');
+  await tapTargets('the start screen');
 });
 
 step(`imports a synthetic workbook ("${SCENARIO}") and opens the month to fill`, async () => {
@@ -238,6 +253,19 @@ step('Dashboard: one screen answers "are we OK, and does anything need me?"', as
   const room = await page.evaluate(() => ({ bottom: document.getElementById('accounts').getBoundingClientRect().bottom, top: document.querySelector('.tabs').getBoundingClientRect().top }));
   assert.ok(room.bottom <= room.top + 1, `the Dashboard should end above the tabs: it ends at ${room.bottom}px, the tabs start at ${room.top}px`);
   await fitsPhone('the Dashboard');
+  await tapTargets('the Dashboard');
+  for (const vp of [{ width: 360, height: 740 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    const fit = await page.evaluate(() => ({
+      bottom: document.getElementById('accounts').getBoundingClientRect().bottom,
+      top: document.querySelector('.tabs').getBoundingClientRect().top,
+      scrollW: document.documentElement.scrollWidth,
+    }));
+    assert.ok(fit.bottom <= fit.top + 1, `Dashboard at ${vp.width}x${vp.height} ends at ${fit.bottom}px above ${fit.top}px tabs`);
+    assert.ok(fit.scrollW <= vp.width, `Dashboard at ${vp.width}x${vp.height} is ${fit.scrollW}px wide`);
+    await tapTargets(`the Dashboard at ${vp.width}x${vp.height}`);
+  }
+  await page.setViewportSize(PHONE.viewport);
 });
 
 step('Net worth opens the Ledger; a month opens and Back returns; the warning line and the chip open their pages', async () => {
@@ -252,6 +280,7 @@ step('Net worth opens the Ledger; a month opens and Back returns; the warning li
   assert.equal(months.at(-1), 'March 2026', 'back to the first month in the workbook (history only)');
   assert.equal(months.length, 9);
   await fitsPhone('the Ledger');
+  await tapTargets('the Ledger');
   await page.click('.month-row:has-text("September 2026")');
   await soon('September opens', monthShown, 'September 2026 ✓');
   await page.goBack();
@@ -276,6 +305,7 @@ step('Ledger, October: a required balance changes the status, and × clears it',
   await page.fill('#f-balances-0', '10000');
   await page.press('#f-balances-0', 'Enter');
   await soon('Checking A shows the typed balance', () => value('#f-balances-0'), '10,000');
+  await tapTargets('the Month screen with a typed field');
   await soon('one required balance is still missing', () => text('#missing-count'), '1 required missing');
   assert.equal(await text('#month-status'), '⚠ Needs balances');
   await page.fill('#f-balances-2', '650');
@@ -350,7 +380,8 @@ step('Workbook page: export sends the workbook to the share sheet', async () => 
   shared = await page.evaluate(() => window.__shared[0]);
   assert.equal(shared.name, 'goals 2026-11-10 12.00 PM.xlsx');
   assert.equal(shared.type, XLSX_TYPE);
-  await soon('the app says it exported', () => text('main p.status'), `Exported ${shared.name}.`);
+  await soon('the app says it exported', () => text('main p.status.tone-info'), `Exported ${shared.name}.`);
+  assert.equal(await page.getAttribute('main p.status', 'role'), 'status');
   await soon('nothing is left to export', chip, UP_TO_DATE);
   assert.equal(await fact('Not exported'), '✓ nothing');
   assert.ok((await fact('Last export')).startsWith('Nov 10, 2026'), `Last export: ${await fact('Last export')}`);
@@ -386,6 +417,54 @@ step('reload after the export: the export is remembered and the entries stay', a
   assert.equal(await chip(), UP_TO_DATE);
   await openMonth('October 2026');
   await soon('the balance is still there', () => value('#f-balances-0'), '10,000');
+});
+
+step('Workbook page: invalid file shows a red alert with ⚠ and a 44 px close button, and Appearance saves and restores', async () => {
+  await workbook();
+  await page.setInputFiles('main input[type=file]', { name: 'bad.xlsx', mimeType: XLSX_TYPE, buffer: Buffer.from('not an xlsx') });
+  await soon('error alert shows', () => text('main .status.tone-bad[role="alert"] span'), (t) => t?.startsWith('⚠ ') && t.includes('not an Excel workbook'));
+  await tapTargets('Workbook page with error alert');
+  await page.click('main .status-close');
+  await soon('closing dismisses the error alert', () => page.isVisible('main .status.tone-bad'), false);
+
+  const pressed = (label) => page.locator(`#theme-control button:has-text("${label}")`).getAttribute('aria-pressed');
+  const meta = (name) => page.evaluate((n) => document.querySelector(`meta[name="${n}"]`)?.content ?? null, name);
+  const htmlTheme = () => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  const bg = () => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+
+  assert.equal(await pressed('Phone setting'), 'true');
+  assert.equal(await pressed('Light'), 'false');
+  assert.equal(await pressed('Dark'), 'false');
+  assert.equal(await htmlTheme(), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem('financial-flow-theme')), null);
+  assert.equal(await meta('color-scheme'), 'light');
+  assert.equal(await meta('theme-color'), '#2563eb');
+  await tapTargets('the Workbook page');
+
+  await page.click('#theme-control button:has-text("Dark")');
+  await soon('Dark is pressed and applied', async () => [await pressed('Dark'), await htmlTheme(), await meta('color-scheme'), await meta('theme-color')],
+    ['true', 'dark', 'dark', '#131c2e']);
+  assert.equal(await page.evaluate(() => localStorage.getItem('financial-flow-theme')), 'dark');
+  assert.equal(await bg(), 'rgb(11, 18, 32)');
+
+  await page.reload();
+  await workbook();
+  await soon('Dark survives reload', async () => [await pressed('Dark'), await htmlTheme(), await meta('color-scheme')],
+    ['true', 'dark', 'dark']);
+
+  await page.click('#theme-control button:has-text("Light")');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await soon('Light stays light when phone is dark', async () => [await pressed('Light'), await htmlTheme(), await meta('color-scheme'), await bg()],
+    ['true', 'light', 'light', 'rgb(241, 245, 249)']);
+
+  await page.click('#theme-control button:has-text("Phone setting")');
+  await soon('Phone setting follows phone dark mode', async () => [await pressed('Phone setting'), await htmlTheme(), await meta('color-scheme'), await bg()],
+    ['true', null, 'dark', 'rgb(11, 18, 32)']);
+  assert.equal(await page.evaluate(() => localStorage.getItem('financial-flow-theme')), null);
+
+  await page.emulateMedia({ colorScheme: 'light' });
+  await soon('phone back to light updates the screen', async () => [await meta('color-scheme'), await bg()],
+    ['light', 'rgb(241, 245, 249)']);
 });
 
 step('Goals: add one on the Goals tab; the form asks only what the type needs', async () => {
@@ -432,6 +511,7 @@ step('Goals: Edit changes the type, and fields it no longer uses are cleared', a
     (t) => t?.endsWith('This month'));
   assert.equal(await chip(), '1 not exported', 'one goal changed since the export');
   await fitsPhone('the Goals tab with the new goal');
+  await tapTargets('the Goals tab');
 });
 
 step('Ledger: in October, add a card and a side job, close the emergency fund and end the salary', async () => {
@@ -519,6 +599,7 @@ step('Ledger, October: a dated deposit keeps October, shows in the grey value, a
   await soon('the close day is saved', () => stored('data', 'sources.0.closeDay'), 11);
   await soon('the deposit stays in October (its month is kept)', () => text('#dep-0-list .deposit'), (t) => t?.startsWith('Nov 3, 2026'));
   await fitsPhone('October with a deposit');
+  await tapTargets('October with a deposit');
   // Tithe by month on Giving: the deposit's tithe is due on Nov 3.
   const out = calculate(await stored('data'), TODAY);
   await tab('giving');
@@ -529,6 +610,7 @@ step('Ledger, October: a dated deposit keeps October, shows in the grey value, a
   assert.equal(rows[0], 'Nov 2026');
   assert.equal(out.titheMonths.find((t) => t.label === 'Nov 2026').due, 90, '10% of the 900 deposited on Nov 3');
   await fitsPhone('Giving with tithe by month');
+  await tapTargets('Giving with tithe by month');
 });
 
 step('offline: with no network, the app opens from the phone\'s copy, with its data', async () => {
