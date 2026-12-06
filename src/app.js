@@ -5,7 +5,7 @@
 import { importWorkbook, WorkbookError } from './import.js';
 import { openWorkbook, exportWorkbook } from './xlsx.js';
 import { calculate } from './calc.js';
-import { todaySerial, monthYear, dollars, YEAR, MONTH, DATE } from './excel.js';
+import { todaySerial, monthYear, dollars, YEAR, MONTH, DATE, EOMONTH, N } from './excel.js';
 import { dateSerial, serialToIso } from './ffos.js';
 import * as entry from './entry.js';
 import * as store from './store.js';
@@ -171,7 +171,7 @@ async function doImport(file) {
   const older = entry.olderCopyCheck({ exported: state.exported, exportedAt: state.exportedAt }, data);
   if (older.warn) {
     const from = older.stamp ? `comes from the export of ${stampText(older.stamp)}` : "wasn't exported by this phone";
-    const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null].filter(Boolean).join('; ');
+    const where = [older.months.length ? older.months.map(ymLabel).join(', ') : null, older.gifts ? 'Giving' : null, older.goals ? 'Goals' : null, older.setup ? 'Accounts and income' : null, older.deposits ? 'Deposits' : null].filter(Boolean).join('; ');
     if (!confirm(`This file (${file.name}) ${from}, but this phone last exported on ${stampText(state.exportedAt)}. ` +
       `It differs from that export in ${older.missing} ${older.missing === 1 ? 'entry' : 'entries'}${where ? ` (${where})` : ''}. ` +
       'It may be an older copy. Import anyway?')) return;
@@ -348,16 +348,22 @@ function monthScreen(i) {
   if (view.phase === 'pre') {
     sections.push(h('section', { class: 'card' }, h('p', { class: 'help' }, 'Before the opening date, balances aren\'t used. Income and giving still count toward tithe.')));
   } else {
-    sections.push(card('Balances', 'Every balance as of the last day of the month. Cards and loans: what was owed that day (the current balance, not the statement).',
+    sections.push(card('Balances', 'Each month holds the statements that cover most of it: a statement ending on the 1st–15th goes in the month before; one ending on the 16th or later goes in that month. Type each statement\'s own ending balance (cards: the statement\'s new balance).',
       [view.accounts.map((f) => field(i, f, false, manage('accounts', f, { retired: f.retired }))),
         addForm(i, 'accounts')],
       h('span', { class: 'count', id: 'missing-count' })));
   }
-  sections.push(card('Income', view.income.length ? 'Grey = the automatic amount from Settings. Type to change it.' : 'No income sources yet.',
-    [view.income.map((f) => field(i, f, false, manage('sources', f, { ended: f.ended }))), addForm(i, 'sources')]));
+  const hasLog = !!state.data.hasIncomeLog;
+  const incomeHelp = !view.income.length ? 'No income sources yet.'
+    : `Income goes in the month of the statement it appears on. Grey = automatic: ${hasLog ? 'the usual pay from Settings plus the deposits listed' : 'the usual pay from Settings'}. Type to change it.`;
+  // FFOS 4.0/4.1 has no Income log: dated deposits need the workbook updated first.
+  const logNote = !hasLog && view.income.some((f) => /tithe-able/.test(f.hint ?? ''))
+    ? h('p', { class: 'help', id: 'log-note' }, 'To add dated deposits, update the workbook to FFOS 4.2.') : null;
+  sections.push(card('Income', incomeHelp,
+    [logNote, view.income.map((f) => [field(i, f, false, manage('sources', f, { ended: f.ended, closeDay: f.closeDay })), depositsBlock(i, f)]), addForm(i, 'sources')]));
   sections.push(card('Costs', null, [field(i, view.family), field(i, view.oneTime)]));
   if (view.phase !== 'pre') {
-    sections.push(card('Investments', view.investments.length ? 'Value at month end, and money moved in (+) or out (−).' : 'No investment accounts yet.',
+    sections.push(card('Investments', view.investments.length ? 'Each statement\'s ending value, and money moved in (+) or out (−) in the month of the statement it appears on.' : 'No investment accounts yet.',
       [view.investments.flatMap((f) => [field(i, f, false, manage('investments', f, { retired: f.retired })), field(i, f.deposit, true)]),
         addForm(i, 'investments')]));
   }
@@ -409,6 +415,7 @@ function addForm(i, table) {
       label('day', 'Payday (day of month, or weekday for weekly)', h('input', { type: 'text', id: id('day'), autocomplete: 'off', maxlength: 10 })),
       tax ? label('taxable', 'Taxable?', select('taxable', ['Yes', 'No', 'Not Sure'], '—')) : null,
       tax ? label('withheld', 'Tax withheld?', select('withheld', ['Yes', 'No'], '—')) : null,
+      state.data.hasIncomeLog ? label('close', 'Statement closes on day (optional, 1–31)', h('input', { type: 'text', id: id('close'), inputmode: 'numeric', autocomplete: 'off', maxlength: 2 })) : null,
     ];
   } else {
     fields = [label('name', 'Name', name), label('type', 'Type', select('type', table === 'accounts' ? entry.ACCOUNT_TYPES : entry.INVESTMENT_TYPES))];
@@ -424,10 +431,12 @@ function addForm(i, table) {
       if (usual.error) return problem(usual.error);
       const p = entry.setupProblem(state.data, 'sources', { name: val('name') });
       if (p) return problem(p);
+      const close = entry.parseCloseDay(val('close'));
+      if (close.error) return problem(close.error);
       const dayText = val('day').trim();
       const day = /^\d{1,2}$/.test(dayText) ? Number(dayText) : dayText || null;
       entry.addSource(state.data, i, { name: val('name'), tithe: val('tithe'), usual: usual.value, frequency: val('frequency') || null, day,
-        taxable: val('taxable') || null, withheld: val('withheld') || null });
+        taxable: val('taxable') || null, withheld: val('withheld') || null, closeDay: close.value });
     } else {
       const item = { name: val('name'), type: val('type') };
       const p = entry.setupProblem(state.data, table, item);
@@ -474,12 +483,90 @@ function managePanel(m) {
         done();
       } }, m.table === 'sources' ? 'It ended this month' : `Close ${w.noun}`),
       h('button', { type: 'button', class: 'btn', onclick: menu }, 'Cancel')));
+  // "Statement closes on day" (FFOS 4.2): suggests the month for deposits typed in Excel without one.
+  const closeDay = () => {
+    const input = h('input', { type: 'text', inputmode: 'numeric', maxlength: 2, value: m.closeDay ?? '', 'aria-label': `Statement for ${m.name} closes on day` });
+    const error = h('p', { class: 'status tone-bad', role: 'alert', hidden: true });
+    show(h('p', { class: 'help' }, `The day ${m.name}'s statement closes (1–31, or blank). It suggests the month for deposits typed in Excel without one: `
+      + 'with the 1st–15th, a deposit on or before that day goes in the month before; with the 16th or later, one after that day goes in the next month.'),
+    h('div', { class: 'rename' }, input), error, h('div', { class: 'btn-row' },
+      h('button', { type: 'button', class: 'btn primary', onclick: () => {
+        const c = entry.parseCloseDay(input.value);
+        if (c.error) { error.textContent = c.error; error.hidden = false; return; }
+        entry.setCloseDay(state.data, m.slot, c.value); done();
+      } }, 'Save'),
+      h('button', { type: 'button', class: 'btn', onclick: menu }, 'Cancel')));
+    input.focus();
+  };
   const menu = () => show(h('div', { class: 'btn-row' },
     h('button', { type: 'button', class: 'btn', onclick: rename }, 'Rename'),
+    m.table === 'sources' && state.data.hasIncomeLog
+      ? h('button', { type: 'button', class: 'btn', onclick: closeDay }, m.closeDay ? `Statement closes on day ${m.closeDay}` : 'Statement closes on day…') : null,
     m.retired || m.ended ? null : h('button', { type: 'button', class: 'btn', onclick: close }, m.table === 'sources' ? `Ended in ${m.month}` : `Close in ${m.month}`),
     h('button', { type: 'button', class: 'btn', onclick: () => { panel.hidden = true; } }, 'Done')));
   menu();
   return panel;
+}
+
+/**
+ * Under an income source (FFOS 4.2): its dated deposits counted in this month (tap one to change or delete it), and
+ * "+ Add a deposit" for a tithe-able source. A deposit added or changed here keeps this month for good.
+ */
+function depositsBlock(i, f) {
+  if (!f.deposits.length && !f.canDeposit) return null;
+  const r = state.out.months[i];
+  const ml = monthYear(r.MonthStart);
+  const id = (k) => `dep-${f.slot}-${k}`;
+  const slot = h('div', {});
+  const day = (s) => (typeof s === 'number' ? dayFmt.format(new Date(`${serialToIso(s)}T12:00:00`)) : 'no date');
+  const add = f.canDeposit ? h('button', { type: 'button', class: 'link-btn add-btn', id: id('add') }, '+ Add a deposit') : null;
+  const list = f.deposits.map((g) => h('button', { type: 'button', class: 'deposit', 'aria-label': `Deposit of ${money(g.amount) || 'no amount'} on ${day(g.date)}`, onclick: () => open(g) },
+    h('span', {}, day(g.date), g.note ? h('small', {}, String(g.note)) : null),
+    h('span', { class: 'amt' }, typeof g.amount === 'number' ? money(g.amount) : 'no amount')));
+  // A number typed on Month-End wins over the deposits' total (as in the workbook): say so when they differ.
+  const typed = f.cell.kind === 'typed' && f.deposits.length && Math.abs(N(f.cell.value) - f.depositTotal) > 0.005
+    ? h('p', { class: 'help deposit-note' }, `Deposits add up to ${money(f.depositTotal)}; the typed ${money(N(f.cell.value))} counts for ${ml}.`) : null;
+
+  const open = (g) => {
+    if (add) add.hidden = true;
+    const today = state.today;
+    const fallback = today >= r.MonthStart && today <= EOMONTH(r.MonthStart, 1) ? today : today < r.MonthStart ? r.MonthStart : r.MonthEnd;
+    const date = h('input', { type: 'date', id: id('date'), value: serialToIso(g && typeof g.date === 'number' ? g.date : fallback) });
+    const amount = h('input', { type: 'text', id: id('amount'), inputmode: 'decimal', autocomplete: 'off', value: g ? plain(g.amount) : '' });
+    const note = h('input', { type: 'text', id: id('note'), autocomplete: 'off', maxlength: 200, value: g?.note ?? '' });
+    const error = h('p', { class: 'status tone-bad', role: 'alert', hidden: true });
+    const close = () => { slot.replaceChildren(); if (add) add.hidden = false; };
+    const done = () => { recalc(); save(); render(); };
+    const saveDeposit = () => {
+      const amt = entry.parseAmount(amount.value);
+      const when = date.value ? dateSerial(date.value) : null;
+      const problem = entry.depositProblem(when, amt);
+      if (problem) { error.textContent = problem; error.hidden = false; return; }
+      const dep = { date: when, amount: amt.value, note: note.value };
+      if (g) entry.updateDeposit(state.data, g.row, i, dep);
+      else if (entry.addDeposit(state.data, i, f.slot, dep) === null) { error.textContent = 'The Income log is full (600 rows).'; error.hidden = false; return; }
+      done();
+    };
+    slot.replaceChildren(h('div', { class: 'setup-form deposit-form', id: id('form') },
+      h('div', { class: 'form-grid' },
+        h('label', { for: id('date') }, 'Date (as on the statement)', date),
+        h('label', { for: id('amount') }, 'Amount', amount),
+        h('label', { for: id('note') }, 'Note (optional)', note)),
+      h('p', { class: 'help' }, `Counts in ${ml}; tithe counts it on its own date.`),
+      error,
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn primary', onclick: saveDeposit }, g ? 'Save' : 'Add'),
+        h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'),
+        g ? h('button', { type: 'button', class: 'btn danger', onclick: () => {
+          if (!confirm('Delete this deposit?')) return;
+          entry.deleteDeposit(state.data, g.row); done();
+        } }, 'Delete') : null)));
+    (g ? amount : date).focus();
+  };
+  add?.addEventListener('click', () => open(null));
+  return h('div', { class: 'deposits', id: id('list') },
+    f.deposits.length ? list : h('p', { class: 'help' }, 'No deposits yet. Add each one from the statement, with its date.'),
+    typed, add, slot);
 }
 
 function field(i, f, sub = false, manage = null) {
@@ -642,7 +729,7 @@ function dashboardScreen() {
   const m = v.tithe;
   const tithe = h('button', { type: 'button', class: 'card line-card', id: 'tithe', onclick: () => switchTab('giving') },
     h('span', { class: 'row' },
-      h('span', { class: 'line-title' }, 'Tithe this quarter'),
+      h('span', { class: 'line-title' }, 'Tithe this month'),
       h('span', { class: `row-value ${m.balance > 0 ? 'tone-text-bad' : 'tone-text-good'}` }, m.balance > 0 ? `${whole(m.balance)} owed ` : `✓ settled `, go())),
     bar(m.owed > 0 ? m.given / m.owed : 1, 'good'),
     h('span', { class: 'line-sub' }, m.line));
@@ -739,7 +826,7 @@ function goalForm() {
     account: h('label', { for: 'goal-account' }, 'Account', account),
     targetDate: h('label', { for: 'goal-date' }, 'Target date (optional)', date),
   };
-  const titheNote = h('p', { class: 'help' }, 'The target and progress come from this quarter’s tithe.');
+  const titheNote = h('p', { class: 'help' }, 'The target and progress come from this month’s tithe.');
   const show = () => {
     const need = entry.goalNeeds(type.value);
     const specific = (sel) => sel.value.toLowerCase() === 'specific account';
@@ -752,6 +839,8 @@ function goalForm() {
     targetText.textContent = TARGET_LABEL[type.value.toLowerCase()] ?? 'Target amount';
   };
   for (const el of [type, basedOn, currentFrom]) el.addEventListener('change', show);
+  // A new Tithe Balance goal starts with the workbook's usual name.
+  type.addEventListener('change', () => { if (type.value.toLowerCase() === 'tithe balance' && name.value.trim() === '') name.value = 'Tithe (this month)'; });
   show();
 
   const close = () => { state.goal = null; render(); scrollTo(0, 0); };
@@ -826,11 +915,24 @@ function givingScreen() {
 
   const v = dashboardView(state.out, data, state.today);
   const m = v.tithe;
+  // Tithe by calendar month, newest first: carried in, due, given, the balance, and giving beyond what was owed that
+  // wasn't counted ("Extra giving carries forward" = No).
+  const tm = state.out.titheMonths.filter((t) => t.label !== null).reverse();
+  const byMonth = h('details', { id: 'tithe-months' },
+    h('summary', {}, 'Tithe by month'),
+    tm.length === 0 ? h('p', { class: 'help' }, 'Nothing yet: tithe starts in the tracking-start month (Settings).') : null,
+    tm.map((t) => h('div', { class: 'tithe-month' },
+      h('span', {},
+        h('span', { class: 'month-name' }, t.label), h('small', { class: 'tithe-status' }, ` · ${t.status}`),
+        h('small', {}, `carried ${money(t.carried)} · due ${money(t.due)} · given ${money(t.given)}`),
+        t.extra ? h('small', { class: 'tithe-extra' }, `extra not counted ${money(t.extra)}`) : null),
+      h('span', { class: `amt ${t.balance > 0 ? 'tone-text-bad' : ''}` }, money(t.balance)))));
   const owed = h('section', { class: 'card', id: 'tithe-card' },
-    h('h2', {}, 'Tithe balance', h('span', { class: `count ${m.balance > 0 ? 'tone-bad' : 'tone-good'}` }, m.balance > 0 ? 'owed' : '✓ settled')),
+    h('h2', {}, 'Tithe this month', h('span', { class: `count ${m.balance > 0 ? 'tone-bad' : 'tone-good'}` }, m.balance > 0 ? 'owed' : '✓ settled')),
     h('p', { class: 'big' }, whole(m.balance)),
     bar(m.owed > 0 ? m.given / m.owed : 1, 'good'),
     h('p', { class: 'help' }, m.line),
+    byMonth,
     v.tax ? h('dl', { class: 'results' }, h('dt', {}, 'Tax-deductible giving this year'), h('dd', {}, whole(v.tax.deductible))) : null);
   const form = h('section', { class: 'card' },
     h('h2', {}, editing ? 'Edit donation' : 'Add a donation'),

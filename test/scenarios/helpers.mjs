@@ -15,9 +15,9 @@ export const account = (slot, name, type, opening, { estimate = 'No', active = '
 export const investment = (slot, name, type, opening, { contributed = 0, thisYear = 0, estimate = 'No', active = 'Yes' } = {}) =>
   put(36 + slot, ['A', 'B', 'C', 'D', 'E', 'F', 'G'], [name, type, opening, contributed, thisYear, estimate, active]);
 
-/** Income source in slot 0-11. */
-export const source = (slot, name, tithe, { usual = null, frequency = null, day = null, from = null, until = null, taxable = null, withheld = null } = {}) =>
-  put(45 + slot, ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'I', 'J'], [name, tithe, usual, frequency, day, from && d(from), until && d(until), taxable, withheld]);
+/** Income source in slot 0-11. closeDay = "Statement closes on day" (Settings K, FFOS 4.2). */
+export const source = (slot, name, tithe, { usual = null, frequency = null, day = null, from = null, until = null, taxable = null, withheld = null, closeDay = null } = {}) =>
+  put(45 + slot, ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'I', 'J', 'K'], [name, tithe, usual, frequency, day, from && d(from), until && d(until), taxable, withheld, closeDay]);
 
 /** Recurring donation in slot 0-5. */
 export const recurringGift = (slot, name, amount, { day = null, from = null, until = null, household = null, deductible = null } = {}) =>
@@ -46,3 +46,9 @@ export function month(ym, { bal = {}, inc = {}, inv = {}, dep = {}, family, oneT
 
 /** Giving log rows starting at sheet row 7. */
 export const givingRows = (rows) => rows.map((g, i) => ({ row: 7 + i, ...g }));
+
+/** Income log rows (FFOS 4.2) starting at sheet row 7. month = 'YYYY-MM' (the kept Month-End month) or omitted. */
+export const logRows = (rows) => rows.map((g, i) => ({
+  row: 7 + i, date: g.date ? d(g.date) : null, amount: g.amount ?? null, source: g.source ?? null,
+  month: g.month ? d(`${g.month}-01`) : null, note: g.note ?? null,
+}));

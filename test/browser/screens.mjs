@@ -226,7 +226,9 @@ step('Dashboard: one screen answers "are we OK, and does anything need me?"', as
   const warn = v.health.filter((x) => !x.startsWith('✓'));
   assert.ok(warn.length > 1, 'the scenario has more than one health line that needs attention');
   assert.equal(await text('#attention'), `${warn.find((x) => x.startsWith('⚠'))}+${warn.length - 1} more ›`);
-  assert.equal(await text('#tithe .row'), `Tithe this quarter${whole(v.tithe.balance)} owed ›`);
+  assert.equal(await text('#tithe .row'), `Tithe this month${whole(v.tithe.balance)} owed ›`);
+  assert.equal(await text('#tithe .line-sub'), v.tithe.line);
+  assert.ok(v.tithe.line.startsWith('This month: '), v.tithe.line);
   assert.equal(await text('#goals-line'), 'Goals⚠ 1 off track · 8 on the way ›');
   const accounts = await page.evaluate(() => [...document.querySelectorAll('#accounts dt')].map((dt) => dt.firstChild.textContent));
   assert.deepEqual(accounts, v.accounts.map((a) => a.name));
@@ -426,8 +428,8 @@ step('Goals: Edit changes the type, and fields it no longer uses are cleared', a
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await soon('the edited goal is saved on the phone', () => stored('data', 'goals.9'),
     { name: 'Synthetic trip', type: 'Tithe Balance', target: null, basedOn: null, currentFrom: null, account: null, targetDate: null });
-  await soon('the card shows it with this quarter\'s tithe', () => page.evaluate(() => [...document.querySelectorAll('#goals .goal .help')].at(-1)?.textContent ?? null),
-    (t) => t?.endsWith('This quarter'));
+  await soon('the card shows it with this month\'s tithe', () => page.evaluate(() => [...document.querySelectorAll('#goals .goal .help')].at(-1)?.textContent ?? null),
+    (t) => t?.endsWith('This month'));
   assert.equal(await chip(), '1 not exported', 'one goal changed since the export');
   await fitsPhone('the Goals tab with the new goal');
 });
@@ -444,7 +446,7 @@ step('Ledger: in October, add a card and a side job, close the emergency fund an
   await page.selectOption('#add-accounts-type', 'Card');
   await fitsPhone('the add-account form');
   await page.click('#add-accounts-form .btn.primary');
-  await soon('Card B is a field in Balances', () => text('label[for="f-balances-3"]'), 'Card BCard · owed on the last day');
+  await soon('Card B is a field in Balances', () => text('label[for="f-balances-3"]'), 'Card BCard · the statement\'s new balance');
   await soon('it is saved, starting at $0 and not required', () => stored('data', 'accounts.3'),
     (a) => a?.name === 'Card B' && a.type === 'Card' && a.opening === 0 && a.required === 'No' && a.active === 'Yes');
   await page.fill('#f-balances-3', '300');
@@ -482,6 +484,51 @@ step('Ledger: in October, add a card and a side job, close the emergency fund an
   await soon('the card is renamed', () => stored('data', 'accounts.3.name'), 'Card B (travel)');
   await soon('the chip counts what is waiting', chip, (c) => /^\d+ not exported$/.test(c ?? '') && c !== '1 not exported');
   await fitsPhone('October with the new accounts');
+});
+
+step('Ledger, October: a dated deposit keeps October, shows in the grey value, and tithe counts it on its date', async () => {
+  await openMonth('October 2026');
+  assert.equal(await text('#dep-0-list p.help'), 'No deposits yet. Add each one from the statement, with its date.');
+  await page.click('#dep-0-add');
+  await soon('the deposit form opens', () => page.isVisible('#dep-0-form'), true);
+  assert.equal(await text('#dep-0-form p.help'), 'Counts in October 2026; tithe counts it on its own date.');
+  await page.click('#dep-0-form .btn.primary');
+  await soon('a deposit without an amount is refused', () => text('#dep-0-form p.status'), 'Enter the amount.');
+  await page.fill('#dep-0-date', '2026-11-03');
+  await page.fill('#dep-0-amount', '1,000');
+  await page.fill('#dep-0-note', 'Synthetic bonus');
+  await fitsPhone('the deposit form');
+  await page.click('#dep-0-form .btn.primary');
+  await soon('it is saved in the Income log with October as its month', () => stored('data', 'incomeLog'),
+    [{ row: 7, date: dateSerial('2026-11-03'), amount: 1000, source: 'Salary', month: dateSerial('2026-10-01'), note: 'Synthetic bonus' }]);
+  await soon('it is listed under the salary', () => text('#dep-0-list .deposit'), 'Nov 3, 2026Synthetic bonus$1,000.00');
+  assert.equal(await page.getAttribute('#f-income-0', 'placeholder'), '6,200', 'grey = the usual pay plus the deposit');
+  await page.click('#dep-0-list .deposit');
+  await soon('tapping it opens it', () => value('#dep-0-amount'), '1,000');
+  await page.fill('#dep-0-amount', '900');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await soon('the change is saved', () => stored('data', 'incomeLog.0.amount'), 900);
+  // The close day, from the ⋯ beside the source.
+  await page.click('.field:has(#f-income-0) .manage');
+  await page.getByRole('button', { name: 'Statement closes on day…' }).click();
+  await page.fill('.manage-panel .rename input', '40');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await soon('a day past 31 is refused', () => text('.manage-panel p.status'), 'Enter a day from 1 to 31, or leave it blank.');
+  await page.fill('.manage-panel .rename input', '11');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await soon('the close day is saved', () => stored('data', 'sources.0.closeDay'), 11);
+  await soon('the deposit stays in October (its month is kept)', () => text('#dep-0-list .deposit'), (t) => t?.startsWith('Nov 3, 2026'));
+  await fitsPhone('October with a deposit');
+  // Tithe by month on Giving: the deposit's tithe is due on Nov 3.
+  const out = calculate(await stored('data'), TODAY);
+  await tab('giving');
+  await soon('Giving shows this month\'s tithe', () => text('#tithe-card h2'), (t) => t?.startsWith('Tithe this month'));
+  await page.click('#tithe-months summary');
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#tithe-months .tithe-month .month-name')].map((n) => n.textContent));
+  assert.deepEqual(rows, out.titheMonths.filter((t) => t.label).map((t) => t.label).reverse(), 'every month, newest first');
+  assert.equal(rows[0], 'Nov 2026');
+  assert.equal(out.titheMonths.find((t) => t.label === 'Nov 2026').due, 90, '10% of the 900 deposited on Nov 3');
+  await fitsPhone('Giving with tithe by month');
 });
 
 step('offline: with no network, the app opens from the phone\'s copy, with its data', async () => {

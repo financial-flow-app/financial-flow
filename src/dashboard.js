@@ -66,9 +66,9 @@ export function dashboardView(out, data, today = todaySerial()) {
     },
     tithe: {
       balance: m['Tithe Balance Now'],
-      line: `This quarter: ${dollars(m['Tithe Given This Quarter'])} given of ${dollars(m['Tithe Owed This Quarter'] + 0)} owed`,
-      given: m['Tithe Given This Quarter'],
-      owed: m['Tithe Owed This Quarter'],
+      line: `This month: ${dollars(m['Tithe Given This Month'])} given of ${dollars(m['Tithe Owed This Month'] + 0)} owed`,
+      given: m['Tithe Given This Month'],
+      owed: m['Tithe Owed This Month'],
     },
     tax: d.tax, // null when the workbook has no tax option
     goals: d.goals,

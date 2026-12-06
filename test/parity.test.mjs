@@ -32,9 +32,10 @@ function compareAll(xl, out, view = null) {
     const p = diff(where, a, b);
     if (p) problems.push(p);
   };
-  // Month columns are A:DX and ET:FE; DY:ES hold the metric list and the weekday table.
+  // Month columns are A:DX, ET:FL and FP:FQ; DY:ES hold the metric list and the weekday table, and FN:FO
+  // (one row per Income log row) are compared below.
   const headers = xl.calcHeaders[0];
-  const monthCol = (c) => c <= 127 || c >= 149;
+  const monthCol = (c) => c <= 127 || (c >= 149 && c !== 169 && c !== 170);
   xl.calc.forEach((row, i) => {
     headers.forEach((h, c) => {
       if (!monthCol(c) || h === null || h === 'Spare') return;
@@ -47,8 +48,26 @@ function compareAll(xl, out, view = null) {
   const goalCols = ['name', 'base', 'current', 'target', 'remaining', 'status', 'progress', 'note'];
   xl.goals.forEach((row, i) => goalCols.forEach((k, c) => check(`goal ${i} ${k}`, row[c], out.goals[i][k])));
   xl.health.forEach((row, i) => check(`health ${i}`, row[0], out.health[i]));
-  const qCols = ['label', 'start', 'carried', 'due', 'given', 'balance', 'status'];
-  xl.history.forEach((row, i) => qCols.forEach((k, c) => check(`quarter ${i} ${k}`, row[c], out.quarters[i][k])));
+  const tCols = ['label', 'start', 'carried', 'due', 'given', 'balance', 'status', 'extra'];
+  xl.history.forEach((row, i) => tCols.forEach((k, c) => check(`tithe month ${i} ${k}`, row[c], out.titheMonths[i][k])));
+  // Income log rows (Calc FN:FO and the sheet's suggested month E), by sheet row.
+  const byRow = new Map(out.incomeLog.map((g) => [g.row, g]));
+  xl.log.forEach(([month, tithe], i) => {
+    const g = byRow.get(7 + i);
+    check(`Income log row ${7 + i} month`, month, g?.LgMonth ?? null);
+    check(`Income log row ${7 + i} tithe-able`, tithe, g?.LgTithe ?? 0);
+    check(`Income log row ${7 + i} suggested`, xl.logSuggested[i][0], g?.Suggested ?? null);
+  });
+  // The day table where something is due or given, and no other such day in the app.
+  const t = out.titheDays;
+  for (const [day, due, given, balance] of xl.days) {
+    const k = day - t.start;
+    check(`tithe day ${day} due`, due, t.due[k]);
+    check(`tithe day ${day} given`, given, t.given[k]);
+    check(`tithe day ${day} balance`, balance, t.balance[k]);
+  }
+  const busy = t.due.reduce((n, _, k) => n + (t.due[k] !== 0 || t.given[k] !== 0 ? 1 : 0), 0);
+  check('tithe days with something due or given', xl.days.length, busy);
   if (view) compareDashboard(xl.dashboard, view, check);
   return problems;
 }

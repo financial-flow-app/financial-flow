@@ -44,12 +44,37 @@ test('import: a formula the user typed into an input cell is kept apart from the
   assert.equal(data.months[1].income[0].kind, 'formula');
 });
 
-test('import: reads FFOS 4.0 with its tax option and owed trend', async () => {
+test('import: reads FFOS 4.2 with its tax option, owed trend, Income log and close days', async () => {
   for (const f of ['ffos-template.xlsx', 'ffos-template-excel.xlsx']) {
     const d = await importWorkbook(fixture(f));
-    assert.deepEqual([d.format, d.hasTax, d.hasOwedTrend], ['FFOS 4.0', true, true], f);
+    assert.deepEqual([d.format, d.hasTax, d.hasOwedTrend, d.hasIncomeLog], ['FFOS 4.2', true, true, true], f);
     assert.ok('taxable' in d.sources[0] && 'withheld' in d.sources[0] && 'deductible' in d.recurring[0]);
+    assert.ok('closeDay' in d.sources[0]);
+    assert.deepEqual(d.incomeLog, []);
   }
+});
+
+test('import: still reads FFOS 4.0 and 4.1, which have no Income log', async () => {
+  for (const version of ['FFOS 4.0', 'FFOS 4.1']) {
+    const wb = await openWorkbook(fixture('ffos-4.0-template.xlsx'));
+    const bytes = version === 'FFOS 4.0' ? fixture('ffos-4.0-template.xlsx') : await exportWorkbook(wb, new Map([['Settings', new Map([['J1', version]])]]));
+    const d = await importWorkbook(bytes);
+    assert.deepEqual([d.format, d.hasTax, d.hasOwedTrend, d.hasIncomeLog, d.incomeLog], [version, true, true, false, []], version);
+  }
+});
+
+test('import: Income log rows come in with their kept month; blank rows are skipped', async () => {
+  const wb = await openWorkbook(fixture('ffos-template.xlsx'));
+  const out = await exportWorkbook(wb, new Map([
+    ['Settings', new Map([['A45', 'Pay'], ['B45', 'Yes'], ['K45', 11]])],
+    ['Income log', new Map([['A7', dateSerial('2026-10-05')], ['B7', 500], ['C7', 'Pay'], ['A9', dateSerial('2026-10-12')], ['B9', 40], ['C9', 'Pay'], ['D9', dateSerial('2026-10-01')], ['F9', 'Synthetic note']])],
+  ]));
+  const d = await importWorkbook(out);
+  assert.equal(d.sources[0].closeDay, 11);
+  assert.deepEqual(d.incomeLog, [
+    { row: 7, date: dateSerial('2026-10-05'), amount: 500, source: 'Pay', month: null, note: null },
+    { row: 9, date: dateSerial('2026-10-12'), amount: 40, source: 'Pay', month: dateSerial('2026-10-01'), note: 'Synthetic note' },
+  ]);
 });
 
 test('import: an older or unmarked workbook is refused with a clear message', async () => {

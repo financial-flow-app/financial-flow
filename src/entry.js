@@ -4,9 +4,10 @@
 
 import { isBlank, N, is, DATE, YEAR, MONTH, DAYOF } from './excel.js';
 import {
-  MONTH_END_ROWS, AUTO, SHEET, monthEndEdits, givingEdits, goalEdits, settingsEdits, GIVING_FIRST_ROW, GIVING_LAST_ROW, GOAL_COLS, GOAL_TYPES,
+  MONTH_END_ROWS, AUTO, SHEET, monthEndEdits, givingEdits, goalEdits, settingsEdits, incomeLogEdits, GIVING_FIRST_ROW, GIVING_LAST_ROW,
+  INCOME_LOG_FIRST_ROW, INCOME_LOG_LAST_ROW, INCOME_LOG_COLS, GOAL_COLS, GOAL_TYPES,
 } from './ffos.js';
-import { METRIC_NAMES } from './calc.js';
+import { METRIC_NAMES, sameName, logMonth } from './calc.js';
 
 const LIMIT = 1e9; // the workbook's own validation: a number between -1,000,000,000 and 1,000,000,000
 
@@ -91,12 +92,68 @@ function cleanGift(g, tax) {
   };
 }
 
+// ---------- Income log (FFOS 4.2): dated deposits, for tithe by date ----------
+// A deposit added or edited in month i keeps that month (column D), so it never moves to another Month-End column.
+
+const monthStart = (data, i) => { const [y, m] = data.months[i].ym.split('-').map(Number); return DATE(y, m, 1); };
+const LOG_FIELDS = Object.keys(INCOME_LOG_COLS);
+
+/** The deposits of income source `slot` counted in month i (its kept month, else the suggested one), by date. */
+export function depositsIn(data, i, slot) {
+  const name = data.sources[slot].name;
+  const start = monthStart(data, i);
+  return (data.incomeLog ?? [])
+    .filter((g) => sameName(g.source, name) && logMonth(g, data.sources) === start)
+    .sort((a, b) => N(a.date) - N(b.date) || a.row - b.row);
+}
+
+/** What's missing before a deposit can be saved, or null. date: a serial or null; amount: parseAmount's result. */
+export function depositProblem(date, amount) {
+  if (typeof date !== 'number') return 'Pick the date of the deposit.';
+  if (amount.error) return amount.error;
+  if (amount.value === null) return 'Enter the amount.';
+  return null;
+}
+
+/** Add a deposit for income source `slot` in month i, in the first empty row. Returns the row, or null when the log is full. */
+export function addDeposit(data, i, slot, { date, amount, note = null }) {
+  const used = new Set((data.incomeLog ?? []).map((g) => g.row));
+  for (let r = INCOME_LOG_FIRST_ROW; r <= INCOME_LOG_LAST_ROW; r++) {
+    if (used.has(r)) continue;
+    data.incomeLog = [...(data.incomeLog ?? []), { row: r, date, amount, source: data.sources[slot].name, month: monthStart(data, i), note: cleanText(note) }]
+      .sort((a, b) => a.row - b.row);
+    return r;
+  }
+  return null;
+}
+
+/** Change a deposit's date, amount or note. It keeps its source and now keeps month i (where it was edited). */
+export function updateDeposit(data, row, i, { date, amount, note = null }) {
+  data.incomeLog = data.incomeLog.map((g) => (g.row === row ? { ...g, date, amount, month: monthStart(data, i), note: cleanText(note) } : g));
+}
+
+export function deleteDeposit(data, row) {
+  data.incomeLog = data.incomeLog.filter((g) => g.row !== row);
+}
+
+/** "Statement closes on day": blank, or a whole day 1-31. Returns {value} or {error}. */
+export function parseCloseDay(text) {
+  const t = String(text ?? '').trim();
+  if (t === '') return { value: null };
+  if (!/^\d{1,2}$/.test(t) || Number(t) < 1 || Number(t) > 31) return { error: 'Enter a day from 1 to 31, or leave it blank.' };
+  return { value: Number(t) };
+}
+
+export function setCloseDay(data, slot, day) {
+  data.sources[slot] = { ...data.sources[slot], closeDay: day ?? null };
+}
+
 // ---------- Goals (Settings rows 69-88) ----------
 
 const GOAL_FIELDS = Object.keys(GOAL_COLS);
 const SPECIFIC = 'Specific Account';
 
-/** Which fields a goal type uses. Tithe Balance takes its target and current value from this quarter's tithe. */
+/** Which fields a goal type uses. Tithe Balance takes its target and current value from this month's tithe. */
 export function goalNeeds(type) {
   const t = String(type ?? '').toLowerCase();
   const tithe = t === 'tithe balance';
@@ -173,7 +230,7 @@ export const INVESTMENT_TYPES = ['Investment', 'Retirement'];
 const SETUP_FIELDS = {
   accounts: ['name', 'type', 'opening', 'estimate', 'active', 'required'],
   investments: ['name', 'type', 'opening', 'contributed', 'contributedThisYear', 'estimate', 'active'],
-  sources: ['name', 'tithe', 'usual', 'frequency', 'day', 'from', 'until', 'taxable', 'withheld'],
+  sources: ['name', 'tithe', 'usual', 'frequency', 'day', 'from', 'until', 'taxable', 'withheld', 'closeDay'],
 };
 const named = (x) => !isBlank(x.name) && String(x.name).trim() !== '';
 const cleanText = (v) => (isBlank(v) || String(v).trim() === '' ? null : String(v).trim());
@@ -214,7 +271,7 @@ export function addInvestment(data, { name, type }) {
  * Add an income source from the first day of month i. usual + frequency (+ day) make the pay automatic;
  * without them it is typed each month. Returns the slot, or null when all 12 are used.
  */
-export function addSource(data, i, { name, tithe, usual = null, frequency = null, day = null, taxable = null, withheld = null }) {
+export function addSource(data, i, { name, tithe, usual = null, frequency = null, day = null, taxable = null, withheld = null, closeDay = null }) {
   const slot = data.sources.findIndex((x) => !named(x));
   if (slot < 0) return null;
   const [y, m] = data.months[i].ym.split('-').map(Number);
@@ -225,15 +282,24 @@ export function addSource(data, i, { name, tithe, usual = null, frequency = null
     usual: auto ? usual : null, frequency: auto ? frequency : null, day: auto ? (isBlank(day) ? null : day) : null,
     from: DATE(y, m, 1), until: null,
     ...(data.hasTax ? { taxable: cleanText(taxable), withheld: cleanText(withheld) } : {}),
+    ...(data.hasIncomeLog ? { closeDay: typeof closeDay === 'number' ? closeDay : null } : {}),
   };
   return slot;
 }
 
-/** Rename an account, investment or income source. Goals that track an account by name follow it. */
+/**
+ * Rename an account, investment or income source. Goals that track an account by name follow it, and so do an
+ * income source's deposits on the Income log (they find their source by name).
+ */
 export function renameSetup(data, table, slot, name) {
-  const old = String(data[table][slot].name ?? '').trim().toLowerCase();
+  const oldName = data[table][slot].name;
+  const old = String(oldName ?? '').trim().toLowerCase();
   data[table][slot] = { ...data[table][slot], name: cleanText(name) };
-  if (table === 'sources' || !old) return;
+  if (table === 'sources') {
+    if (data.incomeLog) data.incomeLog = data.incomeLog.map((g) => (sameName(g.source, oldName) ? { ...g, source: cleanText(name) } : g));
+    return;
+  }
+  if (!old) return;
   data.goals = data.goals.map((g) => (!isBlank(g.account) && String(g.account).trim().toLowerCase() === old ? { ...g, account: cleanText(name) } : g));
 }
 
@@ -256,18 +322,21 @@ export function endSource(data, i, slot) {
 
 /** Workbook edits that turn `base` (as imported) into `current`. */
 export function workbookEdits(base, current) {
-  const { me, gv, gl, su } = differences(base, current);
+  const { me, gv, gl, su, lg } = differences(base, current);
   return new Map([
     [SHEET.monthEnd, monthEndEdits(me)],
     [SHEET.giving, givingEdits(gv, { tax: current.hasTax })],
     [SHEET.settings, new Map([...goalEdits(gl), ...settingsEdits(su)])],
+    ...(current.hasIncomeLog ? [[SHEET.incomeLog, incomeLogEdits(lg)]] : []),
   ]);
 }
 
 /**
  * What differs between two copies of the data: Month-End fields (one per field, with its month),
- * Giving rows (one per donation added, changed or removed), goals (one per goal slot changed) and
- * accounts, investments and income sources (one per changed cell).
+ * Giving rows (one per donation added, changed or removed), goals (one per goal slot changed),
+ * accounts, investments and income sources (one per changed cell) and Income log rows (one per deposit
+ * added, changed or removed). The Income log and "Statement closes on day" are compared only when both
+ * copies come from an FFOS 4.2 workbook, so a 4.1 copy and its 4.2 successor don't differ just by having them.
  */
 function differences(base, current) {
   const me = [];
@@ -296,27 +365,41 @@ function differences(base, current) {
     const b = base.goals[slot];
     if (!GOAL_FIELDS.every((f) => (g[f] ?? null) === (b?.[f] ?? null))) gl.push({ ...g, slot });
   });
+  const bothLog = !!(base.hasIncomeLog && current.hasIncomeLog);
   const su = [];
   for (const [table, fields] of Object.entries(SETUP_FIELDS)) {
     current[table].forEach((x, slot) => {
       for (const field of fields) {
         if (table === 'sources' && !current.hasTax && (field === 'taxable' || field === 'withheld')) continue;
+        if (table === 'sources' && field === 'closeDay' && !bothLog) continue;
         if ((x[field] ?? null) !== (base[table][slot]?.[field] ?? null)) su.push({ table, slot, field, value: x[field] ?? null });
       }
     });
   }
-  return { me, gv, gl, su };
+  const lg = [];
+  if (bothLog) {
+    const was = new Map(base.incomeLog.map((g) => [g.row, g]));
+    const now = new Map(current.incomeLog.map((g) => [g.row, g]));
+    for (const row of new Set([...was.keys(), ...now.keys()])) {
+      const a = was.get(row), c = now.get(row);
+      if (a && c && LOG_FIELDS.every((f) => (a[f] ?? null) === (c[f] ?? null))) continue;
+      lg.push(c ?? { row });
+    }
+    lg.sort((x, y) => x.row - y.row);
+  }
+  return { me, gv, gl, su, lg };
 }
 
 /**
- * Things done since `base`: each Month-End field typed or cleared, each donation and each goal added, changed or
+ * Things done since `base`: each Month-End field typed or cleared, each donation, deposit and goal added, changed or
  * deleted, and each account, investment or income source added, renamed, closed or ended counts 1.
  */
 export function changeSummary(base, current) {
-  const { me, gv, gl, su } = differences(base, current);
+  const { me, gv, gl, su, lg } = differences(base, current);
   const setup = new Set(su.map((x) => `${x.table}:${x.slot}`)).size;
   return {
-    fields: me.length, gifts: gv.length, goals: gl.length, setup, total: me.length + gv.length + gl.length + setup,
+    fields: me.length, gifts: gv.length, goals: gl.length, setup, deposits: lg.length,
+    total: me.length + gv.length + gl.length + setup + lg.length,
     months: [...new Set(me.map((x) => x.month))],
   };
 }
@@ -364,7 +447,7 @@ export function olderCopyCheck({ exported, exportedAt }, incoming) {
   const stamp = incoming.exportStamp ?? null;
   if (stamp && stamp >= exportedAt) return { warn: false, stamp };
   const diff = changeSummary(incoming, exported);
-  return { warn: diff.total > 0, stamp, missing: diff.total, months: diff.months, gifts: diff.gifts, goals: diff.goals, setup: diff.setup };
+  return { warn: diff.total > 0, stamp, missing: diff.total, months: diff.months, gifts: diff.gifts, goals: diff.goals, setup: diff.setup, deposits: diff.deposits };
 }
 
 // ---------- Which month, and what the screen shows ----------
@@ -402,7 +485,7 @@ export function monthView(data, out, i) {
     const owed = is(a.type, 'Card') || is(a.type, 'Loan');
     accounts.push({
       key: 'balances', slot: k, label: String(a.name), cell: m.balances[k], required, retired,
-      hint: [a.type, owed ? 'owed on the last day' : null, retired ? 'closed' : null].filter(Boolean).join(' · '),
+      hint: [a.type, owed ? 'the statement\'s new balance' : null, retired ? 'closed' : null].filter(Boolean).join(' · '),
       auto: required || future || pre || m.balances[k].kind !== 'auto' ? null : r[`Val${k}`],
     });
   });
@@ -412,6 +495,7 @@ export function monthView(data, out, i) {
     if (isBlank(s.name)) return;
     const auto = r[`Auto${k}`];
     const ended = typeof s.until === 'number' && s.until < r.MonthStart;
+    const deposits = data.hasIncomeLog ? depositsIn(data, i, k) : [];
     income.push({
       key: 'income', slot: k, label: String(s.name), cell: m.income[k], ended: typeof s.until === 'number',
       hint: [
@@ -420,6 +504,11 @@ export function monthView(data, out, i) {
         ended ? 'ended' : null,
       ].filter(Boolean).join(' · ') || null,
       auto: m.income[k].kind === 'auto' && auto ? auto : null,
+      // Dated deposits (FFOS 4.2): offered for tithe-able sources; any source's deposits in this month are listed.
+      deposits,
+      depositTotal: deposits.reduce((t, g) => t + N(g.amount), 0),
+      canDeposit: !!data.hasIncomeLog && is(s.tithe, 'Yes'),
+      closeDay: typeof s.closeDay === 'number' ? s.closeDay : null,
     });
   });
   const investments = [];
